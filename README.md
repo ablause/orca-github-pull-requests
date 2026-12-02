@@ -1,6 +1,6 @@
 # Pull Requests for GitHub
 
-Review pull requests without leaving [Orca](https://orca.dev): approve or request changes, send all unresolved review threads to an agent of the workspace at once without resolving them, and read the pull request's description at the top of its conversation. Orca's own pull request view sends you to GitHub to submit a review; this panel in the right sidebar does it in place, beside what stands between the pull request and the merge, its checks, files and commits.
+Review pull requests without leaving [Orca](https://orca.dev): approve or request changes, send all unresolved review threads to an agent of the workspace at once without resolving them, and read the pull request's description in the panel, with its images and conversation. Orca's own pull request view sends you to GitHub to submit a review; this panel in the right sidebar does it in place, beside what stands between the pull request and the merge, its checks, files and commits.
 
 ![Pull Requests for GitHub: merge blockers struck through down to Ready to merge, beside the panel showing a pull request ready to merge](assets/cover.png)
 
@@ -12,7 +12,7 @@ It follows the focused workspace, so switching worktrees switches the pull reque
 - **The conversation, images first.** The pull request's images as thumbnails, each opening full size with zoom and pan. Then the description, reviews with their threads (Reply, Resolve, Open file), pushes and events, and a form to comment, approve or request changes.
 - **Checks, files and commits.** Failing checks first, each opening its log. Changed files with their diffs, each opening in Orca's editor.
 - **What your agents talk about.** A pull request or an issue an agent of the workspace named, in its terminal or in a bot's chat, carries a **Mentioned** tag in the list. One it asks you about (Claude Code's `AskUserQuestion`) carries a **Question** tag that quotes it, from the moment it asks until you answer.
-- **Fix with agent.** For a failing check, a merge conflict or the unresolved review threads, the panel drafts one message with the failing log lines or every unresolved thread, leaving the threads unresolved on GitHub, lets you edit it and pick an agent of the workspace, then pastes it into that agent's terminal.
+- **Fix with agent.** For a failing check, a merge conflict or the unresolved review threads, the panel drafts one message with the failing log lines or every unresolved thread, without resolving any of them, lets you edit it and pick an agent of the workspace, then pastes it into that agent's terminal.
 - **Issues too.** An issue opens in the same panel with its labels, assignees, linked pull requests, images and conversation, and a form to comment, close or reopen it.
 - **Anywhere in Orca.** Any pull request in the list opens in the panel, with **Check out in Orca** to start a worktree on its branch, or **Open agent** when an agent already works on it. With no repository focused, the panel lists your review requests, your pull requests and your issues.
 
