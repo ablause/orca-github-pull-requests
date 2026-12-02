@@ -1,18 +1,18 @@
 # Pull Requests for GitHub
 
-The pull request of the workspace you are in, in a panel of [Orca](https://orca.dev)'s right sidebar: what stands between it and the merge, its conversation with the images at full size, its checks, files and commits. One step back, the repository's pull requests and issues, with the ones your agents and bots named or asked you about marked where they stand.
+Review pull requests without leaving [Orca](https://orca.dev): approve or request changes, send all unresolved review threads to an agent of the workspace at once without resolving them, and read the pull request's description in the panel, with its images and conversation. Orca's own pull request view sends you to GitHub to submit a review; this panel in the right sidebar does it in place, beside what stands between the pull request and the merge, its checks, files and commits.
 
 ![Pull Requests for GitHub: merge blockers struck through down to Ready to merge, beside the panel showing a pull request ready to merge](assets/cover.png)
 
-It follows the focused workspace, so switching worktrees switches the pull request. It reads GitHub through the GitHub CLI you already signed in to: there is no token to create.
+It follows the focused workspace, so switching worktrees switches the pull request. One step back, the repository's pull requests and issues, with the ones your agents and bots named or asked you about marked where they stand. It reads GitHub through the GitHub CLI you already signed in to: there is no token to create.
 
 ## What you get
 
 - **Status and merge.** One line says what blocks the merge, worst first: conflicts, failing checks, changes requested, out of date, checks running, review required, open conversations, or ready. The Merge button sits beside it, with the merge method, auto-merge, the admin bypass, draft and close one fold away.
-- **The conversation, images first.** The pull request's images as thumbnails, each opening full size with zoom and pan. Then the description, reviews with their threads (Reply, Resolve, Open file), pushes and events, and a comment form.
+- **The conversation, images first.** The pull request's images as thumbnails, each opening full size with zoom and pan. Then the description, reviews with their threads (Reply, Resolve, Open file), pushes and events, and a form to comment, approve or request changes.
 - **Checks, files and commits.** Failing checks first, each opening its log. Changed files with their diffs, each opening in Orca's editor.
 - **What your agents talk about.** A pull request or an issue an agent of the workspace named, in its terminal or in a bot's chat, carries a **Mentioned** tag in the list. One it asks you about (Claude Code's `AskUserQuestion`) carries a **Question** tag that quotes it, from the moment it asks until you answer.
-- **Fix with agent.** For a failing check, a merge conflict or review comments, the panel drafts a message with the failing log lines or the comments, lets you edit it and pick an agent of the workspace, then pastes it into that agent's terminal.
+- **Fix with agent.** For a failing check, a merge conflict or the unresolved review threads, the panel drafts one message with the failing log lines or every unresolved thread, without resolving any of them, lets you edit it and pick an agent of the workspace, then pastes it into that agent's terminal.
 - **Issues too.** An issue opens in the same panel with its labels, assignees, linked pull requests, images and conversation, and a form to comment, close or reopen it.
 - **Anywhere in Orca.** Any pull request in the list opens in the panel, with **Check out in Orca** to start a worktree on its branch, or **Open agent** when an agent already works on it. With no repository focused, the panel lists your review requests, your pull requests and your issues.
 
