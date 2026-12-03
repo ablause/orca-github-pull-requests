@@ -65,7 +65,7 @@ export function Lightbox() {
   current.current = { fit, scale }
 
   useEffect(() => {
-    if (!url) return
+    if (!url) return setData(null)
     let live = true
     setData(loadedImage(url))
     setFailed(false)
@@ -282,7 +282,7 @@ export function Lightbox() {
                 onLoad=${(e: Event) => {
                   const image = e.currentTarget as HTMLImageElement
                   setMeasured({
-                    src: image.getAttribute('src') ?? '',
+                    src: data,
                     w: image.naturalWidth || 300,
                     h: image.naturalHeight || 150
                   })
