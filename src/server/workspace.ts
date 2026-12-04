@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path'
 import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -57,47 +58,131 @@ export function chatSessions(rows: AgentRow[], workspace: WorkspaceRef): string[
 /** Git and the files run on this machine: a workspace on an SSH host or a paired server is not here. */
 const onThisMachine = (row: { hostId: string | null }) => row.hostId === null || row.hostId === 'local'
 
+const shortBranch = (ref: string) => ref.replace(/^refs\/heads\//, '')
+
+/** One spelling per folder: a trailing slash, a symlink such as /tmp or a case difference on macOS do not make two. */
+export async function samePath(path: string): Promise<string> {
+  return realpath(path).catch(() => resolve(path))
+}
+
+/** An agent's TUI draws on the alternate screen, which `terminal.read` returns as rendered; a shell returns its scrollback, so a screen's worth is read. */
+const SCREEN_LINES = 80
+/** A terminal opened by `terminal.create` takes a moment to mount before it can be focused. */
+const FOCUS_RETRIES = 5
+const FOCUS_RETRY_MS = 200
+/** A workspace missing from the list is read again at most this often, so a stale id does not reset the cache on every request. */
+const REFRESH_MIN_MS = 2_000
+
+const codeOf = (error: unknown) => (error as { code?: string }).code
+
 /** Orca's workspaces and terminals, through the plugin host. */
-export function orcaWorkspaces(host: OrcaWorkerApi['host']) {
+export function orcaWorkspaces(
+  host: OrcaWorkerApi['host'],
+  wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+) {
   const workspaces = cached(10_000, () =>
     host.call('workspace.list', {}).then((r) => r.workspaces.filter(onThisMachine))
   )
-  const projects = () => host.call('project.list', {}).then((r) => r.projects.filter(onThisMachine))
+  let refreshedAt = 0
+  /** The list read again for a workspace it lacks, unless it was just read. */
+  const workspacesAgain = () => {
+    if (Date.now() - refreshedAt < REFRESH_MIN_MS) return workspaces()
+    refreshedAt = Date.now()
+    return workspaces(true)
+  }
+  const projects = cached(60_000, () => host.call('project.list', {}).then((r) => r.projects.filter(onThisMachine)))
 
   const worktrees = async (fresh = false): Promise<WorktreeRow[]> =>
     (await workspaces(fresh)).flatMap((row: Workspace) =>
       row.kind === 'worktree' && row.branch !== null
-        ? [{ id: row.id, path: row.path, branch: row.branch, displayName: row.name, repoId: row.projectId ?? null }]
+        ? [
+            {
+              id: row.id,
+              path: row.path,
+              branch: shortBranch(row.branch),
+              displayName: row.name,
+              repoId: row.projectId ?? null
+            }
+          ]
         : []
     )
 
+  /** The workspaces holding one of these terminals, among those a lookup by id or branch could not tell apart. */
+  async function holdingTerminal(rows: Workspace[], terminalIds: string[]): Promise<Workspace | undefined> {
+    const ids = new Set(terminalIds)
+    for (const row of rows) {
+      const listed = await host.call('terminal.list', { workspaceId: row.id }).catch(() => ({ terminals: [] }))
+      if (listed.terminals.some((terminal) => ids.has(terminal.id))) return row
+    }
+    return undefined
+  }
+
   /**
-   * The folder of a workspace; one created since the list was read is not in it yet, so it is read
-   * again once. A folder workspace without a terminal, a bot's home, has no folder to read: its
-   * chats are found by its id, and its path would lend it the repository of whatever folder holds it.
+   * The workspace Orca has focused: by its id, else by one of its terminals, else by its branch
+   * and name. One created since the list was read is not in it yet, so the list is read again.
+   */
+  async function findWorkspace(workspace: WorkspaceRef): Promise<Workspace | undefined> {
+    const byId = (rows: Workspace[]) => (workspace.id ? rows.find((row) => row.id === workspace.id) : undefined)
+    const found = byId(await workspaces())
+    if (found) return found
+    const rows = await workspacesAgain()
+    const again = byId(rows)
+    if (again) return again
+
+    const branch = shortBranch(workspace.branch)
+    // a folder has no branch: its terminals are what tell one folder workspace from another
+    const candidates = rows.filter((row) =>
+      branch ? row.branch !== null && shortBranch(row.branch) === branch : row.kind === 'folder'
+    )
+    if (workspace.terminalIds.length > 0) {
+      const holder = await holdingTerminal(candidates, workspace.terminalIds)
+      if (holder) return holder
+    }
+    if (!branch) return undefined
+    const named = candidates.filter((row) => row.name === workspace.displayName)
+    return named[0] ?? (candidates.length === 1 ? candidates[0] : undefined)
+  }
+
+  /**
+   * The folder of a workspace. A folder workspace without a terminal, a bot's home, has no folder
+   * to read: its chats are found by its id, and its path would lend it the repository of whatever
+   * folder holds it.
    */
   async function resolveWorkspaceDir(workspace: WorkspaceRef): Promise<string | null> {
-    if (!workspace.id) return null
-    const find = (rows: Workspace[]) => rows.find((row) => row.id === workspace.id)
-    const row = find(await workspaces()) ?? find(await workspaces(true))
+    const row = await findWorkspace(workspace)
     if (!row || (row.kind === 'folder' && workspace.terminalIds.length === 0)) return null
     return row.path
   }
 
-  /** A repository's own checkout, as opposed to a worktree Orca made beside it; a folder outside every worktree counts as one. */
+  /**
+   * A repository's own checkout, as opposed to a worktree Orca made beside it. Whatever cannot be
+   * told apart counts as one, since a main checkout is what must never be removed.
+   */
   async function isMainCheckout(dir: string): Promise<boolean> {
-    if (!(await worktrees()).some((tree) => tree.path === dir)) return true
-    return (await projects()).some((project) => project.path === dir)
+    const here = await samePath(dir)
+    const trees = await Promise.all(
+      (await worktrees()).map(async (tree) => ({ tree, path: await samePath(tree.path) }))
+    )
+    const tree = trees.find((each) => each.path === here)?.tree
+    if (!tree) return true
+    const project = (await projects()).find((each) => each.id === tree.repoId)
+    if (!project) return true
+    return (await samePath(project.path)) === here
   }
 
-  /** The terminals of every workspace in a folder; several folder workspaces can share one. */
+  /** The terminals of every workspace in a folder; several folder workspaces can share one, and one removed since the list was read has none. */
   async function terminalsIn(dir: string, withAgents = false): Promise<TerminalRow[]> {
     const here = (await workspaces()).filter((row) => row.path === dir)
     const lists = await Promise.all(
       here.map(async ({ id }) => {
         const [{ terminals }, running] = await Promise.all([
-          host.call('terminal.list', { workspaceId: id }),
-          withAgents ? host.call('agents.list', { workspaceId: id }).then((r) => r.agents) : []
+          host.call('terminal.list', { workspaceId: id }).catch(() => ({ terminals: [] })),
+          withAgents
+            ? host
+                .call('agents.list', { workspaceId: id })
+                .then((r) => r.agents)
+                .catch(() => [])
+            : []
         ])
         const agentOf = new Map(running.flatMap((row) => (row.terminalId ? [[row.terminalId, row.agent]] : [])))
         return terminals.map((terminal) => ({ handle: terminal.id, agentIdentity: agentOf.get(terminal.id) ?? null }))
@@ -106,28 +191,31 @@ export function orcaWorkspaces(host: OrcaWorkerApi['host']) {
     return lists.flat()
   }
 
-  /** Shows a terminal's workspace and its tab in Orca, as clicking it does. */
-  async function showTerminal(handle: string): Promise<{ opened: boolean }> {
-    try {
-      await host.call('terminal.focus', { terminalId: handle })
-    } catch (error) {
-      if ((error as { code?: string }).code === 'action_failed') throw new Error('This terminal is closed.')
-      throw error
+  /** Shows a terminal's workspace and its tab in Orca, as clicking it does; a newer focus request can win. */
+  async function showTerminal(handle: string, retries = 0): Promise<{ opened: boolean }> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const { focused } = await host.call('terminal.focus', { terminalId: handle })
+        return { opened: focused }
+      } catch (error) {
+        if (codeOf(error) !== 'action_failed') throw error
+        if (attempt >= retries) throw new Error('This terminal is closed.')
+        await wait(FOCUS_RETRY_MS)
+      }
     }
-    return { opened: true }
   }
 
   /** Reveals a worktree the way Orca does, by focusing one of its terminals; a new one is opened when it has none. */
-  async function revealWorktree(tree: WorktreeRow, title: string): Promise<void> {
-    const [terminal] = await terminalsIn(tree.path).catch(() => [])
-    const terminalId =
-      terminal?.handle ?? (await host.call('terminal.create', { workspaceId: tree.id, title })).terminalId
-    await showTerminal(terminalId)
+  async function revealWorktree(tree: WorktreeRow, title: string): Promise<{ opened: boolean }> {
+    const [terminal] = await terminalsIn(tree.path)
+    if (terminal) return showTerminal(terminal.handle)
+    const { terminalId } = await host.call('terminal.create', { workspaceId: tree.id, title })
+    return showTerminal(terminalId, FOCUS_RETRIES)
   }
 
-  /** What a terminal shows now, as rendered on its screen. */
+  /** What a terminal shows now. */
   async function screenOf(handle: string): Promise<string> {
-    return (await host.call('terminal.read', { terminalId: handle })).lines.join('\n')
+    return (await host.call('terminal.read', { terminalId: handle, maxLines: SCREEN_LINES })).lines.join('\n')
   }
 
   return {
