@@ -1,4 +1,5 @@
 import type { PullRequest } from '../protocol.ts'
+import { lightFrom } from './probe.ts'
 import { fetchPullRequest } from './pull-request.ts'
 
 const SIZE = 30
@@ -39,10 +40,11 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     }
     let pending = inflight.get(key)
     if (!pending) {
+      // the page fingerprints its own state: a probe running beside it then finds it current
       pending = fetchPullRequest(repo, number)
-        .then((data) => {
-          remember(key, fingerprint, data)
-          return data
+        .then(({ page, raw }) => {
+          remember(key, lightFrom(raw).fingerprint, page)
+          return page
         })
         .finally(() => inflight.delete(key))
       inflight.set(key, pending)

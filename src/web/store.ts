@@ -242,9 +242,14 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
   if (view.kind === 'issue') return loadIssue(view)
   try {
     if (view.kind === 'pr') {
+      // a PR not on screen yet is fetched beside its probe rather than after it
+      const early = loadedKey === keyOf(view) ? null : load(view.repo, view.number)
       const answer = await request('pr.probe', { target: view, force, maxAgeMs }, { timeoutMs: 60_000 })
       if (state.view !== view) return 0
-      await refreshDisplayed(answer, force)
+      if (early) {
+        loadedFingerprint = answer.status === 'found' ? answer.fingerprint : null
+        await early
+      } else await refreshDisplayed(answer, force)
       setState({ probeError: null, checkedAt: answer.checkedAt })
       return answer.nextCheckMs
     }
