@@ -4,12 +4,16 @@ import { gh, GhError, graphql } from './gh.ts'
 import { mapPullRequest } from './pull-request.ts'
 import { BRANCH_QUERY } from './query.ts'
 
-const PROBE_QUERY = `
+/**
+ * GitHub computes the rollup's state differently when `contexts` is selected (a cancelled run can
+ * turn SUCCESS into FAILURE), so the probe selects it as the header does, at no extra cost.
+ */
+export const PROBE_QUERY = `
 query ($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       updatedAt state isDraft headRefOid mergeable mergeStateStatus reviewDecision
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) { totalCount } } } } }
     }
   }
 }`

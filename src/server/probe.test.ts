@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { lightFrom } from './probe.ts'
+import { lightFrom, PROBE_QUERY } from './probe.ts'
 
 const state = {
   updatedAt: '2026-01-01T00:00:00Z',
@@ -18,4 +18,9 @@ test('a header page and the light probe fingerprint an unchanged PR the same way
   const probe = lightFrom({ ...state, commits: lastCommit })
   assert.equal(header.rollup, 'SUCCESS')
   assert.equal(header.fingerprint, probe.fingerprint)
+})
+
+test('the probe reads the rollup in the shape the header does', () => {
+  // without `contexts`, GitHub can answer SUCCESS for a commit the header calls FAILURE
+  assert.match(PROBE_QUERY, /statusCheckRollup \{ state contexts\(/)
 })
