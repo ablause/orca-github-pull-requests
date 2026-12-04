@@ -138,10 +138,10 @@ export function inbox(orca: OrcaWorkspaces) {
       search(ISSUE_SEARCH, SEARCHES.issues),
       repos().catch(() => new Map<string, Repo>())
     ])
-    const section = (search: RawSearch, kind: InboxItem['kind'], query: string): InboxSection => ({
-      total: search.issueCount,
+    const section = (found: RawSearch, kind: InboxItem['kind'], query: string): InboxSection => ({
+      total: found.issueCount,
       viewAllUrl: `https://github.com/${kind === 'pr' ? 'pulls' : 'issues'}?q=${encodeURIComponent(query.replace(/ sort:\S+/, ''))}`,
-      items: search.nodes.filter((raw) => raw?.repository).map((raw) => itemOf(raw, kind, byRepo))
+      items: found.nodes.filter((raw) => raw?.repository).map((raw) => itemOf(raw, kind, byRepo))
     })
     return {
       login: viewer.viewer.login,
