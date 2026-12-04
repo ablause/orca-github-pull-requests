@@ -1,7 +1,7 @@
 import type { Inbox, InboxItem, InboxSection, ListKind, PullState, RepoPulls } from '../protocol.ts'
 import { git, run } from './exec.ts'
 import { graphql } from './gh.ts'
-import { terminals, worktrees, type WorktreeRow } from './workspace.ts'
+import type { OrcaWorkspaces, Project, WorktreeRow } from './workspace.ts'
 
 const PR_FIELDS = `number title url state isDraft updatedAt repository { nameWithOwner } author { login } headRefName
   headRepository { nameWithOwner } comments { totalCount } reviewDecision
@@ -84,19 +84,16 @@ const LIST_QUERY = `query ($listed: String!, $open: String!, $closed: String!) {
 export const slugOf = (remote: string) =>
   /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i.exec(remote.trim())?.[1]?.toLowerCase() ?? null
 
-type Repo = { id: string; path: string; kind: string }
+type Repo = Project
 
 /** Orca repos by the GitHub repository their origin points at; remotes rarely change, so this is cached. */
-function repoIndex() {
+function repoIndex(orca: OrcaWorkspaces) {
   let cached: { at: number; byRepo: Map<string, Repo> } | null = null
   return async function byRepo(): Promise<Map<string, Repo>> {
     if (cached && Date.now() - cached.at < 5 * 60_000) return cached.byRepo
-    const out = JSON.parse(await run('orca', ['repo', 'list', '--json'], { timeoutMs: 15_000 })) as {
-      result?: { repos: Repo[] }
-    }
     const map = new Map<string, Repo>()
     await Promise.all(
-      (out.result?.repos ?? [])
+      (await orca.projects())
         .filter((repo) => repo.kind === 'git')
         .map(async (repo) => {
           const remote = await git(repo.path, 'remote', 'get-url', 'origin')
@@ -109,12 +106,13 @@ function repoIndex() {
   }
 }
 
-async function orca(args: string[]): Promise<void> {
+/** No host method creates a worktree on a given branch tied to a pull request, so the CLI does. */
+async function orcaCli(args: string[]): Promise<void> {
   await run('orca', [...args, '--json'], { timeoutMs: 120_000 })
 }
 
-export function inbox() {
-  const repos = repoIndex()
+export function inbox(orca: OrcaWorkspaces) {
+  const repos = repoIndex(orca)
 
   /** GitHub search takes seconds: the last answer is served at once and refreshed behind it. */
   const FRESH_MS = 30_000
@@ -176,7 +174,7 @@ export function inbox() {
 
   /** The worktree on a PR's head branch, among those of a repository Orca knows. */
   async function worktreeOn(repo: Repo, headRefName: string): Promise<WorktreeRow | null> {
-    for (const tree of (await worktrees()).filter((t) => t.repoId === repo.id)) {
+    for (const tree of (await orca.worktrees()).filter((t) => t.repoId === repo.id)) {
       const branch = tree.branch.replace(/^refs\/heads\//, '')
       // a local name that differs still tracks the PR's head through its upstream
       const tracked = branch
@@ -221,10 +219,7 @@ export function inbox() {
     const head = await headOf(repoSlug, number)
     const tree = await worktreeOn(repo, head)
     if (tree) {
-      // Orca reveals a worktree by focusing one of its terminals; a new one is opened when it has none
-      const terminal = (await terminals().catch(() => [])).find((row) => row.worktreePath === tree.path && row.handle)
-      if (terminal?.handle) await orca(['terminal', 'switch', '--terminal', terminal.handle])
-      else await orca(['terminal', 'create', '--worktree', `path:${tree.path}`, '--title', `PR #${number}`, '--focus'])
+      await orca.revealWorktree(tree, `PR #${number}`)
       return { message: `Opened ${tree.displayName}` }
     }
 
@@ -232,7 +227,7 @@ export function inbox() {
     await run('git', ['-C', repo.path, 'fetch', 'origin', `+refs/heads/${head}:refs/remotes/origin/${head}`], {
       timeoutMs: 60_000
     })
-    await orca([
+    await orcaCli([
       'worktree',
       'create',
       '--repo',

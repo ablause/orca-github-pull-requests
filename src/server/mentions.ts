@@ -5,7 +5,7 @@ import type { LinkedItem, Mention } from '../protocol.ts'
 import { git, run } from './exec.ts'
 import { graphql } from './gh.ts'
 import { slugOf } from './inbox.ts'
-import { terminals } from './workspace.ts'
+import type { OrcaWorkspaces } from './workspace.ts'
 
 export type Ref = { repo: string; number: number }
 
@@ -161,17 +161,11 @@ export function conversationText(entries: ChatEntry[]): string {
 /** `orca agent read` gives at most this many of a chat's newest entries. */
 const CHAT_ENTRIES = 100
 
-export function mentionStore(book: ReferenceBook) {
+export function mentionStore(book: ReferenceBook, orca: OrcaWorkspaces) {
   /** Per workspace, each reference with when it first showed: the newest lead. */
   const byWorktree = new Map<string, Map<string, number>>()
 
-  async function screenOf(handle: string): Promise<string> {
-    const out = JSON.parse(
-      await run('orca', ['terminal', 'read', '--terminal', handle, '--screen', '--json'], { timeoutMs: 10_000 })
-    ) as { result?: { terminal?: { tail?: string[] } } }
-    return (out.result?.terminal?.tail ?? []).join('\n')
-  }
-
+  /** No host method reads a chat, so `orca agent read` does. */
   async function chatOf(session: string): Promise<string> {
     const out = JSON.parse(
       await run('orca', ['agent', 'read', session, '--limit', String(CHAT_ENTRIES), '--json'], { timeoutMs: 10_000 })
@@ -183,9 +177,9 @@ export function mentionStore(book: ReferenceBook) {
   async function scan({ key, dir, chats }: Place): Promise<Mention[]> {
     // a folder outside Git, a bot's home, has no repository: only URLs and owner/repo#N name something there
     const repo = dir ? await book.repoOf(dir) : null
-    const rows = dir ? (await terminals(true)).filter((row) => row.worktreePath === dir && row.handle) : []
+    const rows = dir ? await orca.terminalsIn(dir) : []
     const texts = await Promise.all([
-      ...rows.map((row) => screenOf(row.handle!).catch(() => '')),
+      ...rows.map((row) => orca.screenOf(row.handle).catch(() => '')),
       ...chats.map((session) => chatOf(session).catch(() => ''))
     ])
     const refs = texts.flatMap((text) => extractMentions(text, repo))

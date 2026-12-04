@@ -11,17 +11,7 @@ import { prober } from './server/probe.ts'
 import { QUESTION_TOOL, questionStore } from './server/questions.ts'
 import { fileStore } from './server/pull-request.ts'
 import { eachLimited, pullRequestCache } from './server/cache.ts'
-import {
-  agents,
-  agentTerminal,
-  chatSessions,
-  openFile,
-  removeWorktree,
-  resolveWorkspaceDir,
-  showTerminal,
-  terminals,
-  worktrees
-} from './server/workspace.ts'
+import { agents, agentTerminal, chatSessions, openFile, orcaWorkspaces, removeWorktree } from './server/workspace.ts'
 
 /** `terminal.sendText` takes at most this many characters per call. */
 const SEND_CHUNK = 4_000
@@ -52,20 +42,19 @@ async function sendToAgent(orca: OrcaWorkerApi, terminalId: string, text: string
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  const workspaces = orcaWorkspaces(orca.host)
+  const { resolveWorkspaceDir } = workspaces
   const probe = prober()
   const files = fileStore()
-  const dashboard = inbox()
+  const dashboard = inbox(workspaces)
   const pullRequest = pullRequestCache(probe.fingerprintOf)
   const book = referenceBook()
-  const mentions = mentionStore(book)
+  const mentions = mentionStore(book, workspaces)
 
   let prefetchedAt = 0
   async function prefetch(): Promise<void> {
-    const trees = (await worktrees())
-      .filter((tree) => {
-        const branch = tree.branch.replace(/^refs\/heads\//, '')
-        return branch && !DEFAULT_BRANCHES.has(branch)
-      })
+    const trees = (await workspaces.worktrees())
+      .filter((tree) => tree.branch && !DEFAULT_BRANCHES.has(tree.branch))
       .slice(0, PREFETCH_MAX)
     await eachLimited(trees, 2, async (tree) => {
       const found = await probe.workspace(tree.path, false)
@@ -79,8 +68,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       write: (list) => orca.host.call('storage.set', { key: QUESTIONS_KEY, value: list }).then(() => undefined)
     },
     book,
-    terminalsIn: async (dir) =>
-      (await terminals(true)).flatMap((row) => (row.worktreePath === dir && row.handle ? [row.handle] : [])),
+    terminalsIn: async (dir) => (await workspaces.terminalsIn(dir)).map((row) => row.handle),
     changed: () => orca.panels.post('questions.changed', {})
   })
   const logged =
@@ -118,8 +106,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const answer = await probe.workspace(dir, force, maxAgeMs ?? undefined)
     if (answer.status !== 'found') return answer
-    const tree = (await worktrees()).find((row) => row.path === dir)
-    return { ...answer, mainCheckout: tree?.isMainWorktree ?? true }
+    return { ...answer, mainCheckout: await workspaces.isMainCheckout(dir) }
   })
   orca.panels.handle('pr.get', ({ repo, number }) => pullRequest(repo, number))
   orca.panels.handle('pr.prefetch', () => {
@@ -158,15 +145,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     const names = (item: { repo: string; number: number }) =>
       item.number === number && item.repo.toLowerCase() === repo.toLowerCase()
     const asking = (await questions.waiting(dir)).filter((each) => each.items.some(names))
-    const rows = (await terminals()).filter((row) => row.worktreePath === dir)
     return agentTerminal(
-      rows,
+      await workspaces.terminalsIn(dir, true),
       asking.map((each) => each.terminalId)
     )
   })
-  orca.panels.handle('agent.open', ({ terminalId }) => showTerminal(terminalId))
+  orca.panels.handle('agent.open', ({ terminalId }) => workspaces.showTerminal(terminalId))
   orca.panels.handle('workspace.remove', async ({ workspace }) => {
-    await removeWorktree(workspace)
+    const dir = await resolveWorkspaceDir(workspace)
+    if (!dir) throw new Error('Could not find this workspace folder.')
+    if (await workspaces.isMainCheckout(dir))
+      throw new Error("This is the repository's main checkout: it is never removed.")
+    await removeWorktree(dir)
     return null
   })
   orca.panels.handle('agent.send', ({ terminalId, text }) => sendToAgent(orca, terminalId, text))
