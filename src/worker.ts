@@ -154,6 +154,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('workspace.remove', async ({ workspace }) => {
     const dir = await resolveWorkspaceDir(workspace)
     if (!dir) throw new Error('Could not find this workspace folder.')
+    if (await workspaces.isMainCheckout(dir))
+      throw new Error("This is the repository's main checkout: it is never removed.")
     await removeWorktree(dir)
     return null
   })
