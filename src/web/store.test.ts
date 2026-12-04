@@ -1,13 +1,15 @@
 import { assert, test } from 'orca/testing'
-import type { WorkspaceRef } from '../protocol'
+import type { PullRequest, WorkspaceRef } from '../protocol'
 
 // store.ts reads the frame's global `orca` when it loads
 const sent: { name: string; input: unknown }[] = []
+const offline = () => Promise.reject(new Error('offline'))
+let answer: (name: string) => Promise<unknown> = offline
 ;(globalThis as { orca?: unknown }).orca = {
   plugin: {
     request: (name: string, input: unknown) => {
       sent.push({ name, input })
-      return Promise.reject(new Error('offline'))
+      return answer(name)
     }
   }
 }
@@ -96,4 +98,43 @@ test('a row shows the latest waiting question that names it, and none follows to
   assert.equal(askedKeys().get('acme/app#13')?.text, 'Merge #13 now?')
   setWorkspace(main('term_g'))
   assert.equal(askedKeys().size, 0)
+})
+
+/** Opens a picked PR whose worker cache holds a page at `cached`, while the probe reads `current`. */
+async function pick(cached: string, current: string): Promise<number> {
+  const page = (fingerprint: string) => ({
+    pr: { repo: 'Acme/App', number: 7, title: fingerprint } as PullRequest,
+    fingerprint
+  })
+  const pages = [page(cached), page(current)]
+  answer = (name) => {
+    if (name === 'pr.get') return Promise.resolve(pages.shift())
+    if (name === 'pr.probe') {
+      return Promise.resolve({
+        status: 'found',
+        repo: 'Acme/App',
+        number: 7,
+        fingerprint: current,
+        nextCheckMs: 5_000,
+        checkedAt: 0
+      })
+    }
+    return offline()
+  }
+  setWorkspace(main(`term_${cached}_${current}`))
+  setState({ view: { kind: 'pr', repo: 'Acme/App', number: 7 } })
+  sent.length = 0
+  await check(true)
+  answer = offline
+  return sent.filter((call) => call.name === 'pr.get').length
+}
+
+test('a picked PR whose cached page predates its probe is fetched again', async () => {
+  assert.equal(await pick('before-comment', 'after-comment'), 2)
+  assert.equal(getState().pr?.title, 'after-comment')
+})
+
+test('a picked PR whose cached page is current is fetched once', async () => {
+  assert.equal(await pick('same', 'same'), 1)
+  assert.equal(getState().pr?.title, 'same')
 })

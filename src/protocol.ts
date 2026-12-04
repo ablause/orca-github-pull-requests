@@ -257,7 +257,8 @@ declare module 'orca' {
     'repo.list': { input: { repo: string; state: PullState; kind: ListKind }; output: RepoPulls }
     'issue.get': { input: PrRef; output: Issue }
     'issue.action': { input: PrRef & { action: IssueAction }; output: { message: string } }
-    'pr.get': { input: PrRef; output: PullRequest }
+    /** The page with the fingerprint of the state it shows, which a cached page can be behind. */
+    'pr.get': { input: PrRef; output: { pr: PullRequest; fingerprint: string | null } }
     /** The worktree's PR as the worker last fetched it, at any age, to draw before the probe answers. */
     'pr.cached': { input: { workspace: WorkspaceRef }; output: { pr: PullRequest; fingerprint: string } | null }
     /** Loads, in the background, the PR of every worktree on a branch, so switching to one is instant. */

@@ -193,17 +193,22 @@ async function refreshingWhile<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-async function load(repo: string, number: number): Promise<void> {
+/** Shows the PR's page; answers the fingerprint of the state it shows, null when none is shown. */
+async function load(repo: string, number: number): Promise<string | null> {
   try {
-    const next = await refreshingWhile(() => request('pr.get', { repo, number }, { timeoutMs: 60_000 }))
+    const { pr: next, fingerprint } = await refreshingWhile(() =>
+      request('pr.get', { repo, number }, { timeoutMs: 60_000 })
+    )
     // the user moved to another PR while this one loaded
-    if (displayedKey() !== keyOf(next)) return
+    if (displayedKey() !== keyOf(next)) return null
     const samePr = loadedKey === keyOf(next)
     setState({ pr: next, loadError: null, ...(samePr ? {} : { files: null, patches: {} }) })
     loadedKey = keyOf(next)
     if (samePr && state.files) void loadFiles(true)
+    return fingerprint
   } catch (error) {
     setState({ loadError: errorText(error) })
+    return null
   }
 }
 
@@ -247,8 +252,9 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
       const answer = await request('pr.probe', { target: view, force, maxAgeMs }, { timeoutMs: 60_000 })
       if (state.view !== view) return 0
       if (early) {
-        loadedFingerprint = answer.status === 'found' ? answer.fingerprint : null
-        await early
+        // a cached page can predate what the probe just read: then it is fetched again
+        loadedFingerprint = await early
+        await refreshDisplayed(answer, false)
       } else await refreshDisplayed(answer, force)
       setState({ probeError: null, checkedAt: answer.checkedAt })
       return answer.nextCheckMs

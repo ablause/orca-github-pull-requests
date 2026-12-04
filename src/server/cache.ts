@@ -10,9 +10,11 @@ const UNCHECKED_MS = 30_000
  * Full PR pages, reused while the light probe's fingerprint says GitHub has nothing new: switching
  * back to a worktree costs a cheap probe instead of the large timeline query.
  */
+type Page = { pr: PullRequest; fingerprint: string | null }
+
 export function pullRequestCache(fingerprintOf: (repo: string, number: number) => string | null) {
   const pages = new Map<string, { fingerprint: string | null; at: number; data: PullRequest }>()
-  const inflight = new Map<string, Promise<PullRequest>>()
+  const inflight = new Map<string, Promise<Page>>()
 
   function remember(key: string, fingerprint: string | null, data: PullRequest): void {
     pages.delete(key)
@@ -31,20 +33,22 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     return hit?.fingerprint ? { pr: hit.data, fingerprint: hit.fingerprint } : null
   }
 
-  function get(repo: string, number: number): Promise<PullRequest> {
+  /** The page with the fingerprint it was fetched at, so a caller can tell a stale one. */
+  function get(repo: string, number: number): Promise<Page> {
     const key = `${repo}#${number}`
     const fingerprint = fingerprintOf(repo, number)
     const hit = pages.get(key)
     if (hit && (fingerprint ? hit.fingerprint === fingerprint : Date.now() - hit.at < UNCHECKED_MS)) {
-      return Promise.resolve(hit.data)
+      return Promise.resolve({ pr: hit.data, fingerprint: hit.fingerprint })
     }
     let pending = inflight.get(key)
     if (!pending) {
       // the page fingerprints its own state: a probe running beside it then finds it current
       pending = fetchPullRequest(repo, number)
         .then(({ page, raw }) => {
-          remember(key, lightFrom(raw).fingerprint, page)
-          return page
+          const fingerprint = lightFrom(raw).fingerprint
+          remember(key, fingerprint, page)
+          return { pr: page, fingerprint }
         })
         .finally(() => inflight.delete(key))
       inflight.set(key, pending)
