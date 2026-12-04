@@ -18,7 +18,7 @@ It follows the focused workspace, so switching worktrees switches the pull reque
 
 ## Install
 
-Needs Orca 1.4.248 or newer and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login` on the machine that runs Orca.
+Needs Orca 1.4.260 or newer and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login` on the machine that runs Orca.
 
 In Orca, open Settings, then Plugins, search for **Pull Requests for GitHub** and install it. Or from a terminal:
 
@@ -33,8 +33,8 @@ Orca shows what the plugin may do and asks you to approve it. The panel appears 
 The plugin runs its own code on your machine, as you, which Orca marks as **Full access**. Here is what that code does with it.
 
 - **GitHub.** Every call goes through `gh` with your account, so the plugin sees what you can see on GitHub and acts with your permissions. It merges, comments, resolves threads or closes only when you press the button, and asks first for a merge.
-- **Orca.** It reads your workspaces, their terminals and agents (`workspace:read`, `agent:read`) to follow the focused one. To find the pull requests your agents name, it reads what the focused workspace's terminals show when an agent ends a turn and what a bot's chat says, and sends GitHub only the `owner/repo#number` references it found. It hears Claude Code's `AskUserQuestion` calls through Orca's tool hooks, and never changes or blocks them.
-- **Your terminals.** It types into a terminal (`terminal:send`) only when you press Send in Fix with agent, into the agent you picked. Check out in Orca runs `git fetch` and creates a worktree through Orca; Open agent switches to an agent's tab.
+- **Orca.** It reads your workspaces, their terminals and agents (`workspace:read`, `agent:read`) to follow the focused one. To find the pull requests your agents name, it reads what the focused workspace's terminals show (`terminal:read`) when an agent ends a turn and what a bot's chat says, and sends GitHub only the `owner/repo#number` references it found. It hears Claude Code's `AskUserQuestion` calls through Orca's tool hooks, and never changes or blocks them.
+- **Your terminals.** It types into a terminal (`terminal:send`) only when you press Send in Fix with agent, into the agent you picked. Check out in Orca runs `git fetch` and creates a worktree through Orca, or opens a terminal in the one already on the branch. Open agent and Check out in Orca switch to that tab (`workspace:write`).
 - **Storage.** It keeps the questions agents asked in its own storage (`storage:own`), so one asked while you were away is still marked when you come back.
 
 It sends nothing anywhere but GitHub, through `gh`, and keeps no analytics.

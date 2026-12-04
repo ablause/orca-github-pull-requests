@@ -23,7 +23,7 @@
     }
   ],
   "engines": {
-    "orca": ">=1.4.248"
+    "orca": ">=1.4.260"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -57,7 +57,13 @@
       "kind": "workspace:read"
     },
     {
+      "kind": "workspace:write"
+    },
+    {
       "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:read"
     },
     {
       "kind": "terminal:send"
