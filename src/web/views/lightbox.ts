@@ -38,6 +38,8 @@ function onScrollbar(event: MouseEvent): boolean {
 }
 
 type Size = { w: number; h: number }
+/** The measured size of one image source: a reopened source fires no new load event to measure it again. */
+type Measured = Size & { src: string }
 /** A point of the image, as fractions of its size, to keep under a point of the stage. */
 type Anchor = { fx: number; fy: number; sx: number; sy: number }
 
@@ -45,7 +47,7 @@ export function Lightbox() {
   const { lightbox } = useAppState()
   const [data, setData] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
-  const [natural, setNatural] = useState<Size | null>(null)
+  const [measured, setMeasured] = useState<Measured | null>(null)
   const [stage, setStage] = useState<Size | null>(null)
   const [zoom, setZoom] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -55,6 +57,7 @@ export function Lightbox() {
   const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null)
   const trackpad = useRef({ until: 0 })
   const url = lightbox ? lightbox.urls[lightbox.index] : undefined
+  const natural = measured && measured.src === data ? measured : null
 
   const fit = natural && stage ? Math.min(1, stage.w / natural.w, stage.h / natural.h) : 1
   const scale = zoom ?? fit
@@ -62,11 +65,10 @@ export function Lightbox() {
   current.current = { fit, scale }
 
   useEffect(() => {
-    if (!url) return
+    if (!url) return setData(null)
     let live = true
     setData(loadedImage(url))
     setFailed(false)
-    setNatural(null)
     setZoom(null)
     imageData(url).then(
       (value) => live && setData(value),
@@ -279,7 +281,11 @@ export function Lightbox() {
                 style=${size}
                 onLoad=${(e: Event) => {
                   const image = e.currentTarget as HTMLImageElement
-                  setNatural({ w: image.naturalWidth || 300, h: image.naturalHeight || 150 })
+                  setMeasured({
+                    src: data,
+                    w: image.naturalWidth || 300,
+                    h: image.naturalHeight || 150
+                  })
                 }}
                 onError=${() => setFailed(true)}
               />`
