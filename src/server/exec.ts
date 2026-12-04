@@ -1,6 +1,14 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
+
+const WINDOWS = process.platform === 'win32'
+
+/**
+ * Orca's own CLI ships beside the app. On Windows `orca` alone also names Orca.exe, the app this
+ * worker runs in, whose folder is on the worker's PATH, so the CLI's folder comes first.
+ */
+const ORCA_BIN = join(dirname(process.execPath), process.platform === 'darwin' ? '../Resources/bin' : 'resources/bin')
 
 /** A GUI app does not inherit the login shell's PATH, so Homebrew and the Orca CLI are added. */
 const EXTRA_PATH = [
@@ -10,19 +18,59 @@ const EXTRA_PATH = [
   join(process.env.HOME ?? '', '.local/bin')
 ]
 
-const PATH = [...(process.env.PATH ?? '').split(delimiter), ...EXTRA_PATH].filter(Boolean).join(delimiter)
+const PATH = [ORCA_BIN, ...(process.env.PATH ?? '').split(delimiter), ...EXTRA_PATH].filter(Boolean).join(delimiter)
+
+/** Windows finds a command by its extension; a batch file would need a shell, which `execFile` does not start. */
+const EXTENSIONS = WINDOWS
+  ? (process.env.PATHEXT ?? '.COM;.EXE').split(';').filter((ext) => /^\.(com|exe)$/i.test(ext))
+  : ['']
+
+/**
+ * Orca runs this worker with ELECTRON_RUN_AS_NODE, which would make an Electron app it starts run
+ * as plain Node. Windows names variables in any case, so PATH replaces `Path` instead of joining it.
+ */
+const ENV = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !/^(path|electron_run_as_node)$/i.test(name))
+)
+
+const samePath = (a: string, b: string) =>
+  WINDOWS ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
+
+/** The first `command` on `dirs`, never the app running this worker. */
+export function findCommand(
+  command: string,
+  dirs: string[],
+  extensions = EXTENSIONS,
+  self = process.execPath
+): string | null {
+  for (const dir of dirs) {
+    for (const extension of extensions) {
+      const candidate = join(dir, command + extension)
+      if (existsSync(candidate) && !samePath(candidate, self)) return candidate
+    }
+  }
+  return null
+}
 
 const resolved = new Map<string, string>()
 
 function which(command: string): string {
   const cached = resolved.get(command)
   if (cached) return cached
-  const found = PATH.split(delimiter)
-    .map((dir) => join(dir, command))
-    .find((candidate) => existsSync(candidate))
-  const path = found ?? command
+  const path = findCommand(command, PATH.split(delimiter)) ?? command
   resolved.set(command, path)
   return path
+}
+
+/** The line of stderr that says why. A crashed Node script prints where it threw before the error itself. */
+export function stderrReason(stderr: string): string | null {
+  const lines = stderr
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const first = lines[0] ?? null
+  if (!first || !/^node:\S+:\d+$/.test(first)) return first
+  return lines.find((line) => /^\w*Error\b/.test(line)) ?? first
 }
 
 export class CommandError extends Error {
@@ -36,14 +84,14 @@ export class CommandError extends Error {
 
 export type RunOptions = { cwd?: string; input?: string; timeoutMs?: number }
 
-/** Runs a CLI and rejects with its first stderr line, so the panel can say why. */
+/** Runs a CLI and rejects with the stderr line that says why, so the panel can show it. */
 export function run(command: string, args: string[], options: RunOptions = {}): Promise<string> {
   const timeout = options.timeoutMs ?? 30_000
   return new Promise((resolve, reject) => {
     const child = execFile(
       which(command),
       args,
-      { cwd: options.cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PATH } },
+      { cwd: options.cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...ENV, PATH } },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout)
         const code = (error as NodeJS.ErrnoException).code
@@ -52,10 +100,7 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
             ? `${command} is not installed or not on the PATH`
             : error.killed
               ? `${command} timed out after ${timeout} ms`
-              : (stderr
-                  .trim()
-                  .split('\n')
-                  .find((line) => line.trim()) ?? error.message)
+              : (stderrReason(stderr) ?? error.message)
         reject(new CommandError(cause, code === 'ENOENT'))
       }
     )
