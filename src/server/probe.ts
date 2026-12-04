@@ -2,7 +2,7 @@ import type { Probe, PullRequest } from '../protocol.ts'
 import { git } from './exec.ts'
 import { gh, GhError, graphql } from './gh.ts'
 import { mapPullRequest } from './pull-request.ts'
-import { BRANCH_QUERY } from './query.ts'
+import { branchQuery } from './query.ts'
 
 /**
  * GitHub computes the rollup's state differently when `contexts` is selected (a cancelled run can
@@ -30,6 +30,9 @@ type Light = {
 
 /** How often the panel asks; GitHub is asked only when the last answer has gone stale. */
 const PANEL_TICK_MS = 5_000
+
+/** Branches that rarely carry a PR of their own and often share their name with forks' PRs. */
+export const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'trunk'])
 const NO_PR_MS = 60_000
 const IDLE_MS = 60_000
 const CHECKS_RUNNING_MS = 15_000
@@ -134,17 +137,22 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
   if (!slug || upstreamRemote) return null
   const head = merge?.replace(/^refs\/heads\//, '') || branch
   const [owner, name] = slug.split('/') as [string, string]
-  const data = await graphql<{ repository: Raw }>(BRANCH_QUERY, { owner, name, head })
+  const data = await graphql<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
   const repository = data.repository
   const repo: string = repository.nameWithOwner
   const sameRepo = (node: Raw) => node.headRepository?.nameWithOwner?.toLowerCase() === repo.toLowerCase()
   const open = (repository.open.nodes as Raw[]).find(sameRepo)
   if (open) {
+    const newest = repository.newest?.nodes[0]
+    // the page came along only when the newest open PR is this repository's own
+    if (newest?.number !== open.number || !sameRepo(newest)) {
+      return { located: { repo, number: open.number }, repo, light: null, page: null }
+    }
     return {
       located: { repo, number: open.number },
       repo,
-      light: lightFrom(open),
-      page: mapPullRequest({ ...repository, pullRequest: open })
+      light: lightFrom(newest),
+      page: mapPullRequest({ ...repository, pullRequest: newest })
     }
   }
   const latest = (repository.latest.nodes as Raw[]).find(sameRepo)

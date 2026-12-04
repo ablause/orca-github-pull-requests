@@ -72,15 +72,24 @@ query ($owner: String!, $name: String!, $number: Int!) {
 }`
 
 /**
- * A branch's PR and its full page in one round trip, for the first paint of a worktree: open PRs
- * first, as `gh pr view` picks them, then the latest closed or merged one by number only.
+ * A branch's PR in one round trip, for the first paint of a worktree: open PRs first, as `gh pr view`
+ * picks them, then the latest closed or merged one by number only. GitHub matches the branch name
+ * in forks too, so only the newest open PR carries its full page, and only when asked: a fork's
+ * conversation on a shared name such as `main` is not worth fetching on every probe.
  */
-export const BRANCH_QUERY = `
+export const branchQuery = (withPage: boolean) => `
 query ($owner: String!, $name: String!, $head: String!) {
   repository(owner: $owner, name: $name) {
     ${REPOSITORY_FIELDS}
     open: pullRequests(headRefName: $head, states: [OPEN], first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes { number headRepository { nameWithOwner } }
+    }
+    ${
+      withPage
+        ? `newest: pullRequests(headRefName: $head, states: [OPEN], first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes { ${HEADER_FIELDS} ${CONVERSATION_FIELDS} }
+    }`
+        : ''
     }
     latest: pullRequests(headRefName: $head, first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes { number headRepository { nameWithOwner } }

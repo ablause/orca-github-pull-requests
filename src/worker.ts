@@ -8,7 +8,7 @@ import { fetchImage } from './server/images.ts'
 import { inbox } from './server/inbox.ts'
 import { fetchIssue, runIssueAction } from './server/issue.ts'
 import { mentionStore, referenceBook } from './server/mentions.ts'
-import { prober } from './server/probe.ts'
+import { DEFAULT_BRANCHES, prober } from './server/probe.ts'
 import { QUESTION_TOOL, questionStore } from './server/questions.ts'
 import { fileStore } from './server/pull-request.ts'
 import { eachLimited, pullRequestCache } from './server/cache.ts'
@@ -19,8 +19,6 @@ const SEND_CHUNK = 4_000
 const PASTE_START = '\u001b[200~'
 const PASTE_END = '\u001b[201~'
 
-/** Main checkouts rarely carry a PR: prefetching them would spend GitHub calls for nothing. */
-const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'trunk'])
 const PREFETCH_EVERY_MS = 5 * 60_000
 const PREFETCH_MAX = 12
 const PREFETCH_YIELD_MS = 500
