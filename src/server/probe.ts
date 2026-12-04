@@ -2,14 +2,18 @@ import type { Probe, PullRequest } from '../protocol.ts'
 import { git } from './exec.ts'
 import { gh, GhError, graphql } from './gh.ts'
 import { mapPullRequest } from './pull-request.ts'
-import { BRANCH_QUERY } from './query.ts'
+import { branchQuery } from './query.ts'
 
-const PROBE_QUERY = `
+/**
+ * GitHub computes the rollup's state differently when `contexts` is selected (a cancelled run can
+ * turn SUCCESS into FAILURE), so the probe selects it as the header does, at no extra cost.
+ */
+export const PROBE_QUERY = `
 query ($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       updatedAt state isDraft headRefOid mergeable mergeStateStatus reviewDecision
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) { totalCount } } } } }
     }
   }
 }`
@@ -26,6 +30,9 @@ type Light = {
 
 /** How often the panel asks; GitHub is asked only when the last answer has gone stale. */
 const PANEL_TICK_MS = 5_000
+
+/** Branches that rarely carry a PR of their own and often share their name with forks' PRs. */
+export const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'trunk'])
 const NO_PR_MS = 60_000
 const IDLE_MS = 60_000
 const CHECKS_RUNNING_MS = 15_000
@@ -93,7 +100,7 @@ async function locate(dir: string): Promise<Located> {
 type Raw = any
 
 /** The fingerprint of what the panel shows, built the same way from the light probe and from a header page. */
-function lightFrom(raw: Raw): Light {
+export function lightFrom(raw: Raw): Light {
   const fields = {
     updatedAt: raw.updatedAt,
     state: raw.state,
@@ -103,7 +110,8 @@ function lightFrom(raw: Raw): Light {
     mergeStateStatus: raw.mergeStateStatus,
     reviewDecision: raw.reviewDecision
   }
-  const rollup = (raw.commits ?? raw.lastCommit)?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null
+  // a header page also has `commits { totalCount }`, which carries no rollup: its alias comes first
+  const rollup = (raw.lastCommit ?? raw.commits)?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null
   return { ...fields, rollup, fingerprint: JSON.stringify({ ...fields, rollup }) }
 }
 
@@ -113,10 +121,10 @@ async function readLight(repo: string, number: number): Promise<Light> {
   return lightFrom(data.repository.pullRequest)
 }
 
-type Found = { located: Located; repo: string; light: Light | null; preview: PullRequest | null }
+type Found = { located: Located; repo: string; light: Light | null; page: PullRequest | null }
 
 /**
- * The branch's PR and its header in one round trip, instead of `gh pr view` then two queries. A
+ * The branch's PR and its full page in one round trip, instead of `gh pr view` then two queries. A
  * repository with an `upstream` remote works from a fork, where `gh pr view` knows better: null.
  */
 async function findByBranch(dir: string, branch: string): Promise<Found | null> {
@@ -129,26 +137,31 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
   if (!slug || upstreamRemote) return null
   const head = merge?.replace(/^refs\/heads\//, '') || branch
   const [owner, name] = slug.split('/') as [string, string]
-  const data = await graphql<{ repository: Raw }>(BRANCH_QUERY, { owner, name, head })
+  const data = await graphql<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
   const repository = data.repository
   const repo: string = repository.nameWithOwner
   const sameRepo = (node: Raw) => node.headRepository?.nameWithOwner?.toLowerCase() === repo.toLowerCase()
   const open = (repository.open.nodes as Raw[]).find(sameRepo)
   if (open) {
+    const newest = repository.newest?.nodes[0]
+    // the page came along only when the newest open PR is this repository's own
+    if (newest?.number !== open.number || !sameRepo(newest)) {
+      return { located: { repo, number: open.number }, repo, light: null, page: null }
+    }
     return {
       located: { repo, number: open.number },
       repo,
-      light: lightFrom(open),
-      preview: mapPullRequest({ ...repository, pullRequest: open })
+      light: lightFrom(newest),
+      page: mapPullRequest({ ...repository, pullRequest: newest })
     }
   }
   const latest = (repository.latest.nodes as Raw[]).find(sameRepo)
-  if (latest) return { located: { repo, number: latest.number }, repo, light: null, preview: null }
+  if (latest) return { located: { repo, number: latest.number }, repo, light: null, page: null }
   return {
     located: { repo: null, reason: 'No pull request for this branch.', branch },
     repo,
     light: null,
-    preview: null
+    page: null
   }
 }
 
@@ -187,12 +200,12 @@ export function prober() {
   const entries = new Map<string, Entry>()
   const picked = new Map<string, { light: Light; checkedAt: number }>()
   /** The last state GitHub gave for each PR, whichever probe read it: the full page is reused while it holds. */
-  const fingerprints = new Map<string, string>()
+  const lights = new Map<string, Light>()
   const repoOf = repoFinder()
 
   async function remember(repo: string, number: number): Promise<Light> {
     const value = await readLight(repo, number)
-    fingerprints.set(`${repo}#${number}`, value.fingerprint)
+    lights.set(`${repo}#${number}`, value)
     return value
   }
 
@@ -206,7 +219,7 @@ export function prober() {
     const due = !previous || now - previous.checkedAt >= Math.min(intervalFor(previous.light), maxAgeMs)
 
     let entry: Entry
-    let preview: PullRequest | null = null
+    let page: PullRequest | null = null
     if (previous && !force && !moved && !pushed && !due) {
       entry = previous
     } else {
@@ -216,9 +229,9 @@ export function prober() {
         const found = known || !branch ? null : await findByBranch(dir, branch).catch(() => null)
         const located = known ?? found?.located ?? (await locate(dir))
         let light = found?.light ?? null
-        if (light && located.repo) fingerprints.set(`${located.repo}#${located.number}`, light.fingerprint)
+        if (light && located.repo) lights.set(`${located.repo}#${located.number}`, light)
         else light = located.repo ? await remember(located.repo, located.number) : null
-        preview = found?.preview ?? null
+        page = found?.page ?? null
         if (found && located.repo === null) repoOf.seed(dir, found.repo)
         entry = { branch, pushedOid, located, light, checkedAt: now }
         entries.set(dir, entry)
@@ -245,7 +258,7 @@ export function prober() {
       fingerprint: light.fingerprint,
       nextCheckMs,
       checkedAt,
-      ...(preview ? { preview } : {})
+      ...(page ? { page } : {})
     }
   }
 
@@ -274,9 +287,19 @@ export function prober() {
     }
   }
 
+  /** The PR last found for the branch still checked out in `dir`, without asking GitHub. */
+  async function known(dir: string): Promise<{ repo: string; number: number } | null> {
+    const entry = entries.get(dir)
+    if (!entry?.located.repo) return null
+    const branch = await git(dir, 'branch', '--show-current')
+    return branch === entry.branch ? entry.located : null
+  }
+
   return {
     workspace,
     pullRequest,
-    fingerprintOf: (repo: string, number: number) => fingerprints.get(`${repo}#${number}`) ?? null
+    known,
+    fingerprintOf: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.fingerprint ?? null,
+    isOpen: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.state === 'OPEN'
   }
 }

@@ -193,17 +193,22 @@ async function refreshingWhile<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-async function load(repo: string, number: number): Promise<void> {
+/** Shows the PR's page; answers the fingerprint of the state it shows, null when none is shown. */
+async function load(repo: string, number: number): Promise<string | null> {
   try {
-    const next = await refreshingWhile(() => request('pr.get', { repo, number }, { timeoutMs: 60_000 }))
+    const { pr: next, fingerprint } = await refreshingWhile(() =>
+      request('pr.get', { repo, number }, { timeoutMs: 60_000 })
+    )
     // the user moved to another PR while this one loaded
-    if (displayedKey() !== keyOf(next)) return
+    if (displayedKey() !== keyOf(next)) return null
     const samePr = loadedKey === keyOf(next)
     setState({ pr: next, loadError: null, ...(samePr ? {} : { files: null, patches: {} }) })
     loadedKey = keyOf(next)
     if (samePr && state.files) void loadFiles(true)
+    return fingerprint
   } catch (error) {
     setState({ loadError: errorText(error) })
+    return null
   }
 }
 
@@ -242,9 +247,15 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
   if (view.kind === 'issue') return loadIssue(view)
   try {
     if (view.kind === 'pr') {
+      // a PR not on screen yet is fetched beside its probe rather than after it
+      const early = loadedKey === keyOf(view) ? null : load(view.repo, view.number)
       const answer = await request('pr.probe', { target: view, force, maxAgeMs }, { timeoutMs: 60_000 })
       if (state.view !== view) return 0
-      await refreshDisplayed(answer, force)
+      if (early) {
+        // a cached page can predate what the probe just read: then it is fetched again
+        loadedFingerprint = await early
+        await refreshDisplayed(answer, false)
+      } else await refreshDisplayed(answer, force)
       setState({ probeError: null, checkedAt: answer.checkedAt })
       return answer.nextCheckMs
     }
@@ -261,9 +272,12 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
     if (state.view.kind !== 'workspace') return Math.max(answer.nextCheckMs, 30_000)
     if (answer.status === 'none') resetPullRequest()
     else {
-      // the header that came with the probe draws now; the conversation follows
-      if (answer.preview && (!state.pr || keyOf(state.pr) !== keyOf(answer))) {
-        setState({ pr: answer.preview })
+      // the page that came with the probe draws now, with nothing left to fetch
+      if (answer.page) {
+        const samePr = loadedKey === keyOf(answer)
+        setState({ pr: answer.page, loadError: null, ...(samePr ? {} : { files: null, patches: {} }) })
+        loadedKey = keyOf(answer)
+        loadedFingerprint = answer.fingerprint
       }
       await refreshDisplayed(answer, force)
     }
@@ -318,9 +332,27 @@ export function setWorkspace(next: WorkspaceRef | null): boolean {
       setState({ pr: visit.pr, checkedAt: visit.checkedAt })
       loadedKey = keyOf(visit.pr)
       loadedFingerprint = visit.probe.fingerprint
-    }
+    } else if (next) void drawCached(next)
   }
   return moved
+}
+
+/**
+ * A worktree the panel never showed may still have its PR in the worker's cache, prefetched or
+ * read for another panel: it draws at once, and the probe that follows only refetches a change.
+ */
+async function drawCached(workspace: WorkspaceRef): Promise<void> {
+  try {
+    const cached = await request('pr.cached', { workspace })
+    // the probe got there first, or the focus moved on
+    if (!cached || state.workspace !== workspace || state.view.kind !== 'workspace') return
+    if (state.pr || loadedKey || loadedFingerprint) return
+    setState({ pr: cached.pr })
+    loadedKey = keyOf(cached.pr)
+    loadedFingerprint = cached.fingerprint
+  } catch {
+    // a hint: without it the probe draws the page as before
+  }
 }
 
 /** The repository's list, of pull requests or issues: a back button leads to the kind it came from. */

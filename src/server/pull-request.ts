@@ -328,11 +328,12 @@ export function mapPullRequest(repository: Raw): PullRequest {
   }
 }
 
-export async function fetchPullRequest(repo: string, number: number): Promise<PullRequest> {
+/** The full page, with GitHub's raw PR so its state can be fingerprinted like the probe's. */
+export async function fetchPullRequest(repo: string, number: number): Promise<{ page: PullRequest; raw: Raw }> {
   const [owner, name] = repo.split('/') as [string, string]
   const data = await graphql<{ repository: Raw }>(PULL_REQUEST_QUERY, { owner, name, number })
   if (!data.repository?.pullRequest) throw new GhError(`Pull request #${number} not found in ${repo}`)
-  return mapPullRequest(data.repository)
+  return { page: mapPullRequest(data.repository), raw: data.repository.pullRequest }
 }
 
 const MAX_FILES = 300

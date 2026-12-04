@@ -173,8 +173,8 @@ export type Probe =
       checkedAt: number
       /** The workspace is the repository's main checkout, which Orca never deletes. */
       mainCheckout?: boolean
-      /** On a worktree's first probe, the PR's header from the same round trip, to draw before the rest. */
-      preview?: PullRequest
+      /** On a worktree's first probe, the PR's full page from the same round trip. */
+      page?: PullRequest
     }
   | {
       status: 'none'
@@ -257,7 +257,10 @@ declare module 'orca' {
     'repo.list': { input: { repo: string; state: PullState; kind: ListKind }; output: RepoPulls }
     'issue.get': { input: PrRef; output: Issue }
     'issue.action': { input: PrRef & { action: IssueAction }; output: { message: string } }
-    'pr.get': { input: PrRef; output: PullRequest }
+    /** The page with the fingerprint of the state it shows, which a cached page can be behind. */
+    'pr.get': { input: PrRef; output: { pr: PullRequest; fingerprint: string | null } }
+    /** The worktree's PR as the worker last fetched it, at any age, to draw before the probe answers. */
+    'pr.cached': { input: { workspace: WorkspaceRef }; output: { pr: PullRequest; fingerprint: string } | null }
     /** Loads, in the background, the PR of every worktree on a branch, so switching to one is instant. */
     'pr.prefetch': { input: Record<string, never>; output: { started: boolean } }
     'pr.files': { input: PrRef; output: { files: ChangedFile[]; truncated: boolean } }

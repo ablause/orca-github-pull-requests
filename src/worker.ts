@@ -1,13 +1,14 @@
 // The plugin's worker: every GitHub call goes through `gh` with the signed-in account, from the
 // focused workspace's folder. Orca transpiles this file when it loads: no build step.
 import type { OrcaWorkerApi } from 'orca/worker'
+import type { Probe, ProbeTarget } from './protocol.ts'
 import { runAction } from './server/actions.ts'
 import { fixPrompt } from './server/fix.ts'
 import { fetchImage } from './server/images.ts'
 import { inbox } from './server/inbox.ts'
 import { fetchIssue, runIssueAction } from './server/issue.ts'
 import { mentionStore, referenceBook } from './server/mentions.ts'
-import { prober } from './server/probe.ts'
+import { DEFAULT_BRANCHES, prober } from './server/probe.ts'
 import { QUESTION_TOOL, questionStore } from './server/questions.ts'
 import { fileStore } from './server/pull-request.ts'
 import { eachLimited, pullRequestCache } from './server/cache.ts'
@@ -18,10 +19,9 @@ const SEND_CHUNK = 4_000
 const PASTE_START = '\u001b[200~'
 const PASTE_END = '\u001b[201~'
 
-/** Main checkouts rarely carry a PR: prefetching them would spend GitHub calls for nothing. */
-const DEFAULT_BRANCHES = new Set(['main', 'master', 'develop', 'trunk'])
 const PREFETCH_EVERY_MS = 5 * 60_000
 const PREFETCH_MAX = 12
+const PREFETCH_YIELD_MS = 500
 const QUESTIONS_KEY = 'questions'
 
 /**
@@ -51,14 +51,41 @@ export default function activate(orca: OrcaWorkerApi): void {
   const book = referenceBook()
   const mentions = mentionStore(book, workspaces)
 
+  /** The workspace probe, keeping the full page a branch lookup brings so `pr.get` reuses it. */
+  async function probeWorkspace(dir: string, force: boolean, maxAgeMs?: number) {
+    const answer = await probe.workspace(dir, force, maxAgeMs)
+    if (answer.status === 'found' && answer.page) {
+      pullRequest.seed(answer.repo, answer.number, answer.fingerprint, answer.page)
+    }
+    return answer
+  }
+
+  /** What the panel waits on: prefetching beside it slows its GitHub calls down. */
+  let foreground = 0
+  async function inForeground<T>(work: () => Promise<T>): Promise<T> {
+    foreground++
+    try {
+      return await work()
+    } finally {
+      foreground--
+    }
+  }
+  const panelIdle = async () => {
+    while (foreground > 0) await new Promise((resolve) => setTimeout(resolve, PREFETCH_YIELD_MS))
+  }
+
   let prefetchedAt = 0
+  /** The worktrees last worked in, one at a time and only while the panel waits on nothing; a merged PR's page is not kept warm. */
   async function prefetch(): Promise<void> {
-    const trees = (await workspaces.worktrees())
+    const trees = (await workspaces.recentWorktrees())
       .filter((tree) => tree.branch && !DEFAULT_BRANCHES.has(tree.branch))
       .slice(0, PREFETCH_MAX)
-    await eachLimited(trees, 2, async (tree) => {
-      const found = await probe.workspace(tree.path, false)
-      if (found.status === 'found') await pullRequest(found.repo, found.number)
+    await eachLimited(trees, 1, async (tree) => {
+      await panelIdle()
+      const found = await probeWorkspace(tree.path, false)
+      if (found.status !== 'found' || !probe.isOpen(found.repo, found.number)) return
+      await panelIdle()
+      await pullRequest(found.repo, found.number)
     })
   }
 
@@ -91,7 +118,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     void questions.moved(event.terminalId, state, event.receivedAt).catch(logged('status'))
   })
 
-  orca.panels.handle('pr.probe', async ({ target, force, maxAgeMs }) => {
+  orca.panels.handle('pr.probe', ({ target, force, maxAgeMs }) =>
+    inForeground(() => probeTarget(target, force, maxAgeMs))
+  )
+  async function probeTarget(target: ProbeTarget, force: boolean, maxAgeMs: number | null): Promise<Probe> {
     if (target.kind === 'pr') return probe.pullRequest(target.repo, target.number, force, maxAgeMs ?? undefined)
     const dir = await resolveWorkspaceDir(target.workspace)
     if (!dir) {
@@ -104,11 +134,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         checkedAt: Date.now()
       }
     }
-    const answer = await probe.workspace(dir, force, maxAgeMs ?? undefined)
+    const answer = await probeWorkspace(dir, force, maxAgeMs ?? undefined)
     if (answer.status !== 'found') return answer
     return { ...answer, mainCheckout: await workspaces.isMainCheckout(dir) }
+  }
+  orca.panels.handle('pr.get', ({ repo, number }) => inForeground(() => pullRequest(repo, number)))
+  orca.panels.handle('pr.cached', async ({ workspace }) => {
+    const dir = await resolveWorkspaceDir(workspace)
+    const known = dir ? await probe.known(dir) : null
+    return known ? pullRequest.peek(known.repo, known.number) : null
   })
-  orca.panels.handle('pr.get', ({ repo, number }) => pullRequest(repo, number))
   orca.panels.handle('pr.prefetch', () => {
     if (Date.now() - prefetchedAt < PREFETCH_EVERY_MS) return { started: false }
     prefetchedAt = Date.now()

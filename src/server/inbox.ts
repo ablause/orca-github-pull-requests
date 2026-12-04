@@ -15,12 +15,12 @@ const SEARCHES = {
 } as const
 const PER_SECTION = 20
 
-const INBOX_QUERY = `query {
-  viewer { login }
-  review: search(query: "${SEARCHES.review}", type: ISSUE, first: ${PER_SECTION}) { issueCount nodes { ... on PullRequest { ${PR_FIELDS} } } }
-  mine: search(query: "${SEARCHES.mine}", type: ISSUE, first: ${PER_SECTION}) { issueCount nodes { ... on PullRequest { ${PR_FIELDS} } } }
-  issues: search(query: "${SEARCHES.issues}", type: ISSUE, first: ${PER_SECTION}) { issueCount nodes { ... on Issue { ${ISSUE_FIELDS} } } }
-}`
+/** One search per query: GitHub runs a query's searches one after another, separate queries side by side. */
+const searchQuery = (fields: string, count: number) =>
+  `query ($q: String!) { search(query: $q, type: ISSUE, first: ${count}) { issueCount nodes { ${fields} } } }`
+const PR_SEARCH = searchQuery(`... on PullRequest { ${PR_FIELDS} }`, PER_SECTION)
+const ISSUE_SEARCH = searchQuery(`... on Issue { ${ISSUE_FIELDS} }`, PER_SECTION)
+const search = (query: string, q: string) => graphql<{ search: RawSearch }>(query, { q }).then((data) => data.search)
 
 type RawItem = {
   number: number
@@ -71,15 +71,9 @@ function itemOf(raw: RawItem, kind: InboxItem['kind'], byRepo: Map<string, unkno
 
 const PULLS_PER_PAGE = 30
 
-/** One round trip for the list and both counts, as GitHub's Open and Closed tabs show them. */
-const LIST_QUERY = `query ($listed: String!, $open: String!, $closed: String!) {
-  items: search(query: $listed, type: ISSUE, first: ${PULLS_PER_PAGE}) { nodes {
-    ... on PullRequest { ${PR_FIELDS} }
-    ... on Issue { ${ISSUE_FIELDS} }
-  } }
-  open: search(query: $open, type: ISSUE, first: 0) { issueCount }
-  closed: search(query: $closed, type: ISSUE, first: 0) { issueCount }
-}`
+/** The list, then both counts as GitHub's Open and Closed tabs show them. */
+const LIST_SEARCH = searchQuery(`... on PullRequest { ${PR_FIELDS} } ... on Issue { ${ISSUE_FIELDS} }`, PULLS_PER_PAGE)
+const COUNT_SEARCH = searchQuery('__typename', 0)
 
 export const slugOf = (remote: string) =>
   /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i.exec(remote.trim())?.[1]?.toLowerCase() ?? null
@@ -137,37 +131,39 @@ export function inbox(orca: OrcaWorkspaces) {
   }
 
   async function fetchInbox(): Promise<Inbox> {
-    const [data, byRepo] = await Promise.all([
-      graphql<{ viewer: { login: string }; review: RawSearch; mine: RawSearch; issues: RawSearch }>(INBOX_QUERY, {}),
+    const [viewer, review, mine, issues, byRepo] = await Promise.all([
+      graphql<{ viewer: { login: string } }>('query { viewer { login } }', {}),
+      search(PR_SEARCH, SEARCHES.review),
+      search(PR_SEARCH, SEARCHES.mine),
+      search(ISSUE_SEARCH, SEARCHES.issues),
       repos().catch(() => new Map<string, Repo>())
     ])
-    const section = (search: RawSearch, kind: InboxItem['kind'], query: string): InboxSection => ({
-      total: search.issueCount,
+    const section = (found: RawSearch, kind: InboxItem['kind'], query: string): InboxSection => ({
+      total: found.issueCount,
       viewAllUrl: `https://github.com/${kind === 'pr' ? 'pulls' : 'issues'}?q=${encodeURIComponent(query.replace(/ sort:\S+/, ''))}`,
-      items: search.nodes.filter((raw) => raw?.repository).map((raw) => itemOf(raw, kind, byRepo))
+      items: found.nodes.filter((raw) => raw?.repository).map((raw) => itemOf(raw, kind, byRepo))
     })
     return {
-      login: data.viewer.login,
-      review: section(data.review, 'pr', SEARCHES.review),
-      mine: section(data.mine, 'pr', SEARCHES.mine),
-      issues: section(data.issues, 'issue', SEARCHES.issues)
+      login: viewer.viewer.login,
+      review: section(review, 'pr', SEARCHES.review),
+      mine: section(mine, 'pr', SEARCHES.mine),
+      issues: section(issues, 'issue', SEARCHES.issues)
     }
   }
 
   async function list(repo: string, state: PullState, kind: ListKind): Promise<RepoPulls> {
     const base = `repo:${repo} is:${kind}`
     const listed = `${base} is:${state} sort:updated-desc`
-    const [data, byRepo] = await Promise.all([
-      graphql<{ items: { nodes: RawItem[] }; open: { issueCount: number }; closed: { issueCount: number } }>(
-        LIST_QUERY,
-        { listed, open: `${base} is:open`, closed: `${base} is:closed` }
-      ),
+    const [items, open, closed, byRepo] = await Promise.all([
+      search(LIST_SEARCH, listed),
+      search(COUNT_SEARCH, `${base} is:open`),
+      search(COUNT_SEARCH, `${base} is:closed`),
       repos().catch(() => new Map<string, Repo>())
     ])
     return {
-      open: data.open.issueCount,
-      closed: data.closed.issueCount,
-      items: data.items.nodes.filter((raw) => raw?.repository).map((raw) => itemOf(raw, kind, byRepo)),
+      open: open.issueCount,
+      closed: closed.issueCount,
+      items: items.nodes.filter((raw) => raw?.repository).map((raw) => itemOf(raw, kind, byRepo)),
       viewAllUrl: `https://github.com/${repo}/${kind === 'pr' ? 'pulls' : 'issues'}?q=${encodeURIComponent(listed.replace(/ sort:\S+/, '').replace(`repo:${repo} `, ''))}`
     }
   }
