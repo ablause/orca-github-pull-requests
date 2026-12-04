@@ -258,6 +258,8 @@ declare module 'orca' {
     'issue.get': { input: PrRef; output: Issue }
     'issue.action': { input: PrRef & { action: IssueAction }; output: { message: string } }
     'pr.get': { input: PrRef; output: PullRequest }
+    /** The worktree's PR as the worker last fetched it, at any age, to draw before the probe answers. */
+    'pr.cached': { input: { workspace: WorkspaceRef }; output: { pr: PullRequest; fingerprint: string } | null }
     /** Loads, in the background, the PR of every worktree on a branch, so switching to one is instant. */
     'pr.prefetch': { input: Record<string, never>; output: { started: boolean } }
     'pr.files': { input: PrRef; output: { files: ChangedFile[]; truncated: boolean } }

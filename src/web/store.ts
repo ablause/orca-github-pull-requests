@@ -318,9 +318,27 @@ export function setWorkspace(next: WorkspaceRef | null): boolean {
       setState({ pr: visit.pr, checkedAt: visit.checkedAt })
       loadedKey = keyOf(visit.pr)
       loadedFingerprint = visit.probe.fingerprint
-    }
+    } else if (next) void drawCached(next)
   }
   return moved
+}
+
+/**
+ * A worktree the panel never showed may still have its PR in the worker's cache, prefetched or
+ * read for another panel: it draws at once, and the probe that follows only refetches a change.
+ */
+async function drawCached(workspace: WorkspaceRef): Promise<void> {
+  try {
+    const cached = await request('pr.cached', { workspace })
+    // the probe got there first, or the focus moved on
+    if (!cached || state.workspace !== workspace || state.view.kind !== 'workspace') return
+    if (state.pr || loadedKey || loadedFingerprint) return
+    setState({ pr: cached.pr })
+    loadedKey = keyOf(cached.pr)
+    loadedFingerprint = cached.fingerprint
+  } catch {
+    // a hint: without it the probe draws the page as before
+  }
 }
 
 /** The repository's list, of pull requests or issues: a back button leads to the kind it came from. */

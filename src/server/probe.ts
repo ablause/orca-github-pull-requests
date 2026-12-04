@@ -275,9 +275,18 @@ export function prober() {
     }
   }
 
+  /** The PR last found for the branch still checked out in `dir`, without asking GitHub. */
+  async function known(dir: string): Promise<{ repo: string; number: number } | null> {
+    const entry = entries.get(dir)
+    if (!entry?.located.repo) return null
+    const branch = await git(dir, 'branch', '--show-current')
+    return branch === entry.branch ? entry.located : null
+  }
+
   return {
     workspace,
     pullRequest,
+    known,
     fingerprintOf: (repo: string, number: number) => fingerprints.get(`${repo}#${number}`) ?? null
   }
 }

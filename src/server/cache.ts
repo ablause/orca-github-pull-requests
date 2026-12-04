@@ -19,7 +19,13 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     if (pages.size > SIZE) pages.delete(pages.keys().next().value!)
   }
 
-  return function get(repo: string, number: number): Promise<PullRequest> {
+  /** The last full page of a PR, however old, with the fingerprint it was fetched at. */
+  function peek(repo: string, number: number): { pr: PullRequest; fingerprint: string } | null {
+    const hit = pages.get(`${repo}#${number}`)
+    return hit?.fingerprint ? { pr: hit.data, fingerprint: hit.fingerprint } : null
+  }
+
+  function get(repo: string, number: number): Promise<PullRequest> {
     const key = `${repo}#${number}`
     const fingerprint = fingerprintOf(repo, number)
     const hit = pages.get(key)
@@ -38,6 +44,8 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     }
     return pending
   }
+
+  return Object.assign(get, { peek })
 }
 
 /** Runs `work` over `items`, at most `limit` at a time. */

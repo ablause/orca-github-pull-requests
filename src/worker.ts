@@ -109,6 +109,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ...answer, mainCheckout: await workspaces.isMainCheckout(dir) }
   })
   orca.panels.handle('pr.get', ({ repo, number }) => pullRequest(repo, number))
+  orca.panels.handle('pr.cached', async ({ workspace }) => {
+    const dir = await resolveWorkspaceDir(workspace)
+    const known = dir ? await probe.known(dir) : null
+    return known ? pullRequest.peek(known.repo, known.number) : null
+  })
   orca.panels.handle('pr.prefetch', () => {
     if (Date.now() - prefetchedAt < PREFETCH_EVERY_MS) return { started: false }
     prefetchedAt = Date.now()
