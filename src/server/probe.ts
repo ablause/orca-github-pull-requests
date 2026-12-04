@@ -93,7 +93,7 @@ async function locate(dir: string): Promise<Located> {
 type Raw = any
 
 /** The fingerprint of what the panel shows, built the same way from the light probe and from a header page. */
-function lightFrom(raw: Raw): Light {
+export function lightFrom(raw: Raw): Light {
   const fields = {
     updatedAt: raw.updatedAt,
     state: raw.state,
@@ -103,7 +103,8 @@ function lightFrom(raw: Raw): Light {
     mergeStateStatus: raw.mergeStateStatus,
     reviewDecision: raw.reviewDecision
   }
-  const rollup = (raw.commits ?? raw.lastCommit)?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null
+  // a header page also has `commits { totalCount }`, which carries no rollup: its alias comes first
+  const rollup = (raw.lastCommit ?? raw.commits)?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null
   return { ...fields, rollup, fingerprint: JSON.stringify({ ...fields, rollup }) }
 }
 
