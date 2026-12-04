@@ -1,11 +1,12 @@
 // The plugin's worker: every GitHub call goes through `gh` with the signed-in account, from the
 // focused workspace's folder. Orca transpiles this file when it loads: no build step.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Probe, ProbeTarget } from './protocol.ts'
+import type { Probe, ProbeTarget, WorkspaceRef } from './protocol.ts'
 import { runAction } from './server/actions.ts'
 import { fixPrompt } from './server/fix.ts'
 import { fetchImage } from './server/images.ts'
-import { inbox } from './server/inbox.ts'
+import { inbox, slugOf } from './server/inbox.ts'
+import { git } from './server/exec.ts'
 import { fetchIssue, runIssueAction } from './server/issue.ts'
 import { mentionStore, referenceBook } from './server/mentions.ts'
 import { DEFAULT_BRANCHES, prober } from './server/probe.ts'
@@ -125,6 +126,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (target.kind === 'pr') return probe.pullRequest(target.repo, target.number, force, maxAgeMs ?? undefined)
     const dir = await resolveWorkspaceDir(target.workspace)
     if (!dir) {
+      const bot = await botRepos(target.workspace)
+      if (bot.length > 0) {
+        return {
+          status: 'none' as const,
+          reason: bot.length === 1 ? "This bot's project" : `The first of this bot's ${bot.length} projects`,
+          branch: null,
+          repo: bot[0]!,
+          nextCheckMs: 60_000,
+          checkedAt: Date.now()
+        }
+      }
       return {
         status: 'none' as const,
         reason: target.workspace.branch ? 'Could not find this workspace folder.' : 'This workspace has no Git branch.',
@@ -137,6 +149,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     const answer = await probeWorkspace(dir, force, maxAgeMs ?? undefined)
     if (answer.status !== 'found') return answer
     return { ...answer, mainCheckout: await workspaces.isMainCheckout(dir) }
+  }
+  /** The GitHub repositories of the projects a bot links, so its home lists their pull requests. */
+  async function botRepos(workspace: WorkspaceRef): Promise<string[]> {
+    const slugs = await Promise.all(
+      (await workspaces.botProjects(workspace)).map(async (project) => {
+        const remote = await git(project.path, 'remote', 'get-url', 'origin')
+        return remote ? slugOf(remote) : null
+      })
+    )
+    return [...new Set(slugs.flatMap((slug) => (slug ? [slug] : [])))]
   }
   orca.panels.handle('pr.get', ({ repo, number }) => inForeground(() => pullRequest(repo, number)))
   orca.panels.handle('pr.cached', async ({ workspace }) => {
