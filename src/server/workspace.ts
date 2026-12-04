@@ -1,5 +1,5 @@
-import { realpath } from 'node:fs/promises'
-import { isAbsolute, posix, relative, resolve, sep, win32 } from 'node:path'
+import { readFile, realpath } from 'node:fs/promises'
+import { isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { WorkspaceRef } from '../protocol.ts'
@@ -75,10 +75,26 @@ const REFRESH_MIN_MS = 2_000
 
 const codeOf = (error: unknown) => (error as { code?: string }).code
 
+/**
+ * The Orca projects a bot works on, as its home's bot.json links them. No host method or CLI
+ * command lists a bot's projects, so the file is read; anything unreadable links none.
+ */
+export function linkedProjectIds(botJson: string): string[] {
+  try {
+    const linked = (JSON.parse(botJson) as { skillProjects?: unknown }).skillProjects
+    return Array.isArray(linked) ? linked.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const readText = (path: string) => readFile(path, 'utf8')
+
 /** Orca's workspaces and terminals, through the plugin host. */
 export function orcaWorkspaces(
   host: OrcaWorkerApi['host'],
-  wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  wait = (ms: number) => new Promise((r) => setTimeout(r, ms)),
+  read = readText
 ) {
   const workspaces = cached(10_000, () =>
     host.call('workspace.list', {}).then((r) => r.workspaces.filter(onThisMachine))
@@ -160,13 +176,26 @@ export function orcaWorkspaces(
 
   /**
    * The folder of a workspace. A folder workspace without a terminal, a bot's home, has no folder
-   * to read: its chats are found by its id, and its path would lend it the repository of whatever
-   * folder holds it.
+   * to read: its chats are found by its id, its pull requests by the projects it links
+   * (`botProjects`), and its path would lend it the repository of whatever folder holds it.
    */
   async function resolveWorkspaceDir(workspace: WorkspaceRef): Promise<string | null> {
     const row = await findWorkspace(workspace)
     if (!row || (row.kind === 'folder' && workspace.terminalIds.length === 0)) return null
     return row.path
+  }
+
+  /**
+   * The projects of a bot whose home is focused, in the order it links them: a folder workspace
+   * without a terminal and with a bot.json. Any other workspace has none.
+   */
+  async function botProjects(workspace: WorkspaceRef): Promise<Project[]> {
+    const row = await findWorkspace(workspace)
+    if (!row || row.kind !== 'folder' || workspace.terminalIds.length > 0) return []
+    const ids = linkedProjectIds(await read(join(row.path, 'bot.json')).catch(() => ''))
+    if (ids.length === 0) return []
+    const known = await projects()
+    return ids.flatMap((id) => known.filter((project) => project.id === id && project.kind === 'git'))
   }
 
   /**
@@ -238,6 +267,7 @@ export function orcaWorkspaces(
     recentWorktrees,
     projects,
     resolveWorkspaceDir,
+    botProjects,
     isMainCheckout,
     terminalsIn,
     showTerminal,
