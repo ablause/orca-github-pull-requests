@@ -72,7 +72,7 @@ query ($owner: String!, $name: String!, $number: Int!) {
 }`
 
 /**
- * A branch's PR and its header in one round trip, for the first paint of a worktree: open PRs
+ * A branch's PR and its full page in one round trip, for the first paint of a worktree: open PRs
  * first, as `gh pr view` picks them, then the latest closed or merged one by number only.
  */
 export const BRANCH_QUERY = `
@@ -80,7 +80,7 @@ query ($owner: String!, $name: String!, $head: String!) {
   repository(owner: $owner, name: $name) {
     ${REPOSITORY_FIELDS}
     open: pullRequests(headRefName: $head, states: [OPEN], first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      nodes { ${HEADER_FIELDS} }
+      nodes { ${HEADER_FIELDS} ${CONVERSATION_FIELDS} }
     }
     latest: pullRequests(headRefName: $head, first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes { number headRepository { nameWithOwner } }

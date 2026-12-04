@@ -173,8 +173,8 @@ export type Probe =
       checkedAt: number
       /** The workspace is the repository's main checkout, which Orca never deletes. */
       mainCheckout?: boolean
-      /** On a worktree's first probe, the PR's header from the same round trip, to draw before the rest. */
-      preview?: PullRequest
+      /** On a worktree's first probe, the PR's full page from the same round trip. */
+      page?: PullRequest
     }
   | {
       status: 'none'

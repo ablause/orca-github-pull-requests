@@ -19,6 +19,11 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     if (pages.size > SIZE) pages.delete(pages.keys().next().value!)
   }
 
+  /** A full page another query already brought, such as the branch lookup's. */
+  function seed(repo: string, number: number, fingerprint: string, data: PullRequest): void {
+    remember(`${repo}#${number}`, fingerprint, data)
+  }
+
   /** The last full page of a PR, however old, with the fingerprint it was fetched at. */
   function peek(repo: string, number: number): { pr: PullRequest; fingerprint: string } | null {
     const hit = pages.get(`${repo}#${number}`)
@@ -45,7 +50,7 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     return pending
   }
 
-  return Object.assign(get, { peek })
+  return Object.assign(get, { peek, seed })
 }
 
 /** Runs `work` over `items`, at most `limit` at a time. */

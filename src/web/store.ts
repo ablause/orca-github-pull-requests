@@ -261,9 +261,12 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
     if (state.view.kind !== 'workspace') return Math.max(answer.nextCheckMs, 30_000)
     if (answer.status === 'none') resetPullRequest()
     else {
-      // the header that came with the probe draws now; the conversation follows
-      if (answer.preview && (!state.pr || keyOf(state.pr) !== keyOf(answer))) {
-        setState({ pr: answer.preview })
+      // the page that came with the probe draws now, with nothing left to fetch
+      if (answer.page) {
+        const samePr = loadedKey === keyOf(answer)
+        setState({ pr: answer.page, loadError: null, ...(samePr ? {} : { files: null, patches: {} }) })
+        loadedKey = keyOf(answer)
+        loadedFingerprint = answer.fingerprint
       }
       await refreshDisplayed(answer, force)
     }

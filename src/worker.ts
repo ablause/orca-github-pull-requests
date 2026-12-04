@@ -51,13 +51,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   const book = referenceBook()
   const mentions = mentionStore(book, workspaces)
 
+  /** The workspace probe, keeping the full page a branch lookup brings so `pr.get` reuses it. */
+  async function probeWorkspace(dir: string, force: boolean, maxAgeMs?: number) {
+    const answer = await probe.workspace(dir, force, maxAgeMs)
+    if (answer.status === 'found' && answer.page) {
+      pullRequest.seed(answer.repo, answer.number, answer.fingerprint, answer.page)
+    }
+    return answer
+  }
+
   let prefetchedAt = 0
   async function prefetch(): Promise<void> {
     const trees = (await workspaces.worktrees())
       .filter((tree) => tree.branch && !DEFAULT_BRANCHES.has(tree.branch))
       .slice(0, PREFETCH_MAX)
     await eachLimited(trees, 2, async (tree) => {
-      const found = await probe.workspace(tree.path, false)
+      const found = await probeWorkspace(tree.path, false)
       if (found.status === 'found') await pullRequest(found.repo, found.number)
     })
   }
@@ -104,7 +113,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         checkedAt: Date.now()
       }
     }
-    const answer = await probe.workspace(dir, force, maxAgeMs ?? undefined)
+    const answer = await probeWorkspace(dir, force, maxAgeMs ?? undefined)
     if (answer.status !== 'found') return answer
     return { ...answer, mainCheckout: await workspaces.isMainCheckout(dir) }
   })

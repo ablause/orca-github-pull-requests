@@ -114,10 +114,10 @@ async function readLight(repo: string, number: number): Promise<Light> {
   return lightFrom(data.repository.pullRequest)
 }
 
-type Found = { located: Located; repo: string; light: Light | null; preview: PullRequest | null }
+type Found = { located: Located; repo: string; light: Light | null; page: PullRequest | null }
 
 /**
- * The branch's PR and its header in one round trip, instead of `gh pr view` then two queries. A
+ * The branch's PR and its full page in one round trip, instead of `gh pr view` then two queries. A
  * repository with an `upstream` remote works from a fork, where `gh pr view` knows better: null.
  */
 async function findByBranch(dir: string, branch: string): Promise<Found | null> {
@@ -140,16 +140,16 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
       located: { repo, number: open.number },
       repo,
       light: lightFrom(open),
-      preview: mapPullRequest({ ...repository, pullRequest: open })
+      page: mapPullRequest({ ...repository, pullRequest: open })
     }
   }
   const latest = (repository.latest.nodes as Raw[]).find(sameRepo)
-  if (latest) return { located: { repo, number: latest.number }, repo, light: null, preview: null }
+  if (latest) return { located: { repo, number: latest.number }, repo, light: null, page: null }
   return {
     located: { repo: null, reason: 'No pull request for this branch.', branch },
     repo,
     light: null,
-    preview: null
+    page: null
   }
 }
 
@@ -207,7 +207,7 @@ export function prober() {
     const due = !previous || now - previous.checkedAt >= Math.min(intervalFor(previous.light), maxAgeMs)
 
     let entry: Entry
-    let preview: PullRequest | null = null
+    let page: PullRequest | null = null
     if (previous && !force && !moved && !pushed && !due) {
       entry = previous
     } else {
@@ -219,7 +219,7 @@ export function prober() {
         let light = found?.light ?? null
         if (light && located.repo) fingerprints.set(`${located.repo}#${located.number}`, light.fingerprint)
         else light = located.repo ? await remember(located.repo, located.number) : null
-        preview = found?.preview ?? null
+        page = found?.page ?? null
         if (found && located.repo === null) repoOf.seed(dir, found.repo)
         entry = { branch, pushedOid, located, light, checkedAt: now }
         entries.set(dir, entry)
@@ -246,7 +246,7 @@ export function prober() {
       fingerprint: light.fingerprint,
       nextCheckMs,
       checkedAt,
-      ...(preview ? { preview } : {})
+      ...(page ? { page } : {})
     }
   }
 
