@@ -188,12 +188,12 @@ export function prober() {
   const entries = new Map<string, Entry>()
   const picked = new Map<string, { light: Light; checkedAt: number }>()
   /** The last state GitHub gave for each PR, whichever probe read it: the full page is reused while it holds. */
-  const fingerprints = new Map<string, string>()
+  const lights = new Map<string, Light>()
   const repoOf = repoFinder()
 
   async function remember(repo: string, number: number): Promise<Light> {
     const value = await readLight(repo, number)
-    fingerprints.set(`${repo}#${number}`, value.fingerprint)
+    lights.set(`${repo}#${number}`, value)
     return value
   }
 
@@ -217,7 +217,7 @@ export function prober() {
         const found = known || !branch ? null : await findByBranch(dir, branch).catch(() => null)
         const located = known ?? found?.located ?? (await locate(dir))
         let light = found?.light ?? null
-        if (light && located.repo) fingerprints.set(`${located.repo}#${located.number}`, light.fingerprint)
+        if (light && located.repo) lights.set(`${located.repo}#${located.number}`, light)
         else light = located.repo ? await remember(located.repo, located.number) : null
         page = found?.page ?? null
         if (found && located.repo === null) repoOf.seed(dir, found.repo)
@@ -287,6 +287,7 @@ export function prober() {
     workspace,
     pullRequest,
     known,
-    fingerprintOf: (repo: string, number: number) => fingerprints.get(`${repo}#${number}`) ?? null
+    fingerprintOf: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.fingerprint ?? null,
+    isOpen: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.state === 'OPEN'
   }
 }

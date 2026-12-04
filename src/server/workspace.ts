@@ -107,6 +107,21 @@ export function orcaWorkspaces(
         : []
     )
 
+  /** Worktrees on this machine, the most recently active first. */
+  async function recentWorktrees(): Promise<WorktreeRow[]> {
+    const { workspaces: rows } = await host.call('workspace.list', { includeStatus: true })
+    return rows
+      .filter((row) => onThisMachine(row) && row.kind === 'worktree' && row.branch !== null)
+      .sort((a, b) => (b.status?.lastActivityAt ?? 0) - (a.status?.lastActivityAt ?? 0))
+      .map((row) => ({
+        id: row.id,
+        path: row.path,
+        branch: shortBranch(row.branch!),
+        displayName: row.name,
+        repoId: row.projectId ?? null
+      }))
+  }
+
   /** The workspaces holding one of these terminals, among those a lookup by id or branch could not tell apart. */
   async function holdingTerminal(rows: Workspace[], terminalIds: string[]): Promise<Workspace | undefined> {
     const ids = new Set(terminalIds)
@@ -220,6 +235,7 @@ export function orcaWorkspaces(
 
   return {
     worktrees,
+    recentWorktrees,
     projects,
     resolveWorkspaceDir,
     isMainCheckout,
