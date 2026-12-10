@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, hostError, test } from 'orca/testing'
-import { agentTerminal, chatSessions, insideWorktree, linkedProjectIds, orcaWorkspaces, samePath } from './workspace.ts'
+import { agentTerminal, chatSessions, insideWorktree, orcaWorkspaces, samePath } from './workspace.ts'
 
 test('a PR file opens only inside its worktree', () => {
   assert.equal(insideWorktree('/repo', 'src/app.ts'), 'src/app.ts')
@@ -247,34 +247,15 @@ test('the main checkout is told apart from a worktree whatever the spelling of i
   assert.equal(await orcaWorkspaces(host(repo, tree, 'p-unknown'), noWait).isMainCheckout(tree), true)
 })
 
-test("a bot's projects come from its home's bot.json, in the order it links them", async () => {
-  const projects = [
-    { id: 'p-crm', kind: 'git', path: '/work/crm', hostId: null },
-    { id: 'p-docs', kind: 'git', path: '/work/docs', hostId: 'local' },
-    { id: 'p-folder', kind: 'folder', path: '/work/notes', hostId: null }
-  ]
-  const host = workspaceHost({ 'project.list': () => ({ truncated: false, projects }) }).host
-  const files: Record<string, string> = {
-    [join('/home/bot', 'bot.json')]: JSON.stringify({ skillProjects: ['p-docs', 'p-gone', 'p-folder', 'p-crm'] })
-  }
+test("a bot's home is a folder holding a bot.json, whether a terminal is open in it or not", async () => {
   const read = async (path: string) => {
-    if (!(path in files)) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
-    return files[path]!
+    if (path !== join('/home/bot', 'bot.json')) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+    return '{}'
   }
-  const orca = orcaWorkspaces(host, noWait, read)
-  const ids = async (workspace: Parameters<typeof orca.botProjects>[0]) =>
-    (await orca.botProjects(workspace)).map((project) => project.id)
-  // a project Orca no longer has, or one that is no repository, is left out
-  assert.deepEqual(await ids(ref({ id: 'folder:bot' })), ['p-docs', 'p-crm'])
-  // a worktree, a folder with a terminal or one without bot.json is no bot's home
-  assert.deepEqual(await ids(ref({ id: 'wt-a', branch: 'feat/a' })), [])
-  assert.deepEqual(await ids(ref({ id: 'folder:shared', terminalIds: ['term_shared'] })), [])
-  assert.deepEqual(await ids(ref({ id: 'folder:shared' })), [])
-})
-
-test('a bot.json that links nothing, or cannot be read, links no project', () => {
-  assert.deepEqual(linkedProjectIds('{"skillProjects":["a",2,"b"]}'), ['a', 'b'])
-  assert.deepEqual(linkedProjectIds('{"skillProjects":"a"}'), [])
-  assert.deepEqual(linkedProjectIds('{}'), [])
-  assert.deepEqual(linkedProjectIds('not json'), [])
+  const orca = orcaWorkspaces(workspaceHost().host, noWait, read)
+  assert.equal(await orca.isBotHome(ref({ id: 'folder:bot' })), true)
+  assert.equal(await orca.isBotHome(ref({ id: 'folder:bot', terminalIds: ['term_bot'] })), true)
+  // a worktree, or a folder without bot.json, is no bot's home
+  assert.equal(await orca.isBotHome(ref({ id: 'wt-a', branch: 'feat/a' })), false)
+  assert.equal(await orca.isBotHome(ref({ id: 'folder:shared', terminalIds: ['term_shared'] })), false)
 })

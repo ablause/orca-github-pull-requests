@@ -5,8 +5,7 @@ import type { Probe, ProbeTarget, WorkspaceRef } from './protocol.ts'
 import { runAction } from './server/actions.ts'
 import { fixPrompt } from './server/fix.ts'
 import { fetchImage } from './server/images.ts'
-import { inbox, slugOf } from './server/inbox.ts'
-import { git } from './server/exec.ts'
+import { inbox } from './server/inbox.ts'
 import { fetchIssue, runIssueAction } from './server/issue.ts'
 import { mentionStore, referenceBook } from './server/mentions.ts'
 import { DEFAULT_BRANCHES, prober } from './server/probe.ts'
@@ -124,19 +123,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
   async function probeTarget(target: ProbeTarget, force: boolean, maxAgeMs: number | null): Promise<Probe> {
     if (target.kind === 'pr') return probe.pullRequest(target.repo, target.number, force, maxAgeMs ?? undefined)
+    if (await workspaces.isBotHome(target.workspace)) {
+      return {
+        status: 'none' as const,
+        reason: "A bot's home: what its agents mention leads.",
+        branch: null,
+        repo: null,
+        nextCheckMs: 60_000,
+        checkedAt: Date.now()
+      }
+    }
     const dir = await resolveWorkspaceDir(target.workspace)
     if (!dir) {
-      const bot = await botRepos(target.workspace)
-      if (bot.length > 0) {
-        return {
-          status: 'none' as const,
-          reason: bot.length === 1 ? "This bot's project" : `The first of this bot's ${bot.length} projects`,
-          branch: null,
-          repo: bot[0]!,
-          nextCheckMs: 60_000,
-          checkedAt: Date.now()
-        }
-      }
       return {
         status: 'none' as const,
         reason: target.workspace.branch ? 'Could not find this workspace folder.' : 'This workspace has no Git branch.',
@@ -150,19 +148,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (answer.status !== 'found') return answer
     return { ...answer, mainCheckout: await workspaces.isMainCheckout(dir) }
   }
-  /** The GitHub repositories of the projects a bot links, so its home lists their pull requests. */
-  async function botRepos(workspace: WorkspaceRef): Promise<string[]> {
-    const slugs = await Promise.all(
-      (await workspaces.botProjects(workspace)).map(async (project) => {
-        const remote = await git(project.path, 'remote', 'get-url', 'origin')
-        return remote ? slugOf(remote) : null
-      })
-    )
-    return [...new Set(slugs.flatMap((slug) => (slug ? [slug] : [])))]
+  /** The folder whose repository is the workspace's own: none for a bot's home, whose pull requests are what it mentions. */
+  async function repoDir(workspace: WorkspaceRef): Promise<string | null> {
+    if (await workspaces.isBotHome(workspace)) return null
+    return resolveWorkspaceDir(workspace)
   }
   orca.panels.handle('pr.get', ({ repo, number }) => inForeground(() => pullRequest(repo, number)))
   orca.panels.handle('pr.cached', async ({ workspace }) => {
-    const dir = await resolveWorkspaceDir(workspace)
+    const dir = await repoDir(workspace)
     const known = dir ? await probe.known(dir) : null
     return known ? pullRequest.peek(known.repo, known.number) : null
   })
@@ -190,7 +183,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     const dir = await resolveWorkspaceDir(workspace)
     const chats = chatSessions(await agents().catch(() => []), workspace)
     if (!dir && chats.length === 0) return { mentions: [] }
-    return { mentions: await mentions.scan({ key: dir ?? workspace.id ?? workspace.displayName, dir, chats }) }
+    const ownRepo = dir !== null && !(await workspaces.isBotHome(workspace))
+    const key = dir ?? workspace.id ?? workspace.displayName
+    return { mentions: await mentions.scan({ key, dir, chats, ownRepo }) }
   })
   orca.panels.handle('questions.get', async ({ workspace }) => {
     const dir = await resolveWorkspaceDir(workspace)

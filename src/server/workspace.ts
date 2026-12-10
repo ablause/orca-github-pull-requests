@@ -75,19 +75,6 @@ const REFRESH_MIN_MS = 2_000
 
 const codeOf = (error: unknown) => (error as { code?: string }).code
 
-/**
- * The Orca projects a bot works on, as its home's bot.json links them. No host method or CLI
- * command lists a bot's projects, so the file is read; anything unreadable links none.
- */
-export function linkedProjectIds(botJson: string): string[] {
-  try {
-    const linked = (JSON.parse(botJson) as { skillProjects?: unknown }).skillProjects
-    return Array.isArray(linked) ? linked.filter((id): id is string => typeof id === 'string') : []
-  } catch {
-    return []
-  }
-}
-
 const readText = (path: string) => readFile(path, 'utf8')
 
 /** Orca's workspaces and terminals, through the plugin host. */
@@ -176,8 +163,8 @@ export function orcaWorkspaces(
 
   /**
    * The folder of a workspace. A folder workspace without a terminal, a bot's home, has no folder
-   * to read: its chats are found by its id, its pull requests by the projects it links
-   * (`botProjects`), and its path would lend it the repository of whatever folder holds it.
+   * to read: its chats are found by its id, and its path would lend it the repository of whatever
+   * folder holds it.
    */
   async function resolveWorkspaceDir(workspace: WorkspaceRef): Promise<string | null> {
     const row = await findWorkspace(workspace)
@@ -186,16 +173,16 @@ export function orcaWorkspaces(
   }
 
   /**
-   * The projects of a bot whose home is focused, in the order it links them: a folder workspace
-   * without a terminal and with a bot.json. Any other workspace has none.
+   * Whether the workspace is a bot's home: a folder holding a bot.json, with a terminal or not. It
+   * lives inside Orca's own config, so the repository holding it is none of the bot's work.
    */
-  async function botProjects(workspace: WorkspaceRef): Promise<Project[]> {
+  async function isBotHome(workspace: WorkspaceRef): Promise<boolean> {
     const row = await findWorkspace(workspace)
-    if (!row || row.kind !== 'folder' || workspace.terminalIds.length > 0) return []
-    const ids = linkedProjectIds(await read(join(row.path, 'bot.json')).catch(() => ''))
-    if (ids.length === 0) return []
-    const known = await projects()
-    return ids.flatMap((id) => known.filter((project) => project.id === id && project.kind === 'git'))
+    if (!row || row.kind !== 'folder') return false
+    return read(join(row.path, 'bot.json')).then(
+      () => true,
+      () => false
+    )
   }
 
   /**
@@ -267,7 +254,7 @@ export function orcaWorkspaces(
     recentWorktrees,
     projects,
     resolveWorkspaceDir,
-    botProjects,
+    isBotHome,
     isMainCheckout,
     terminalsIn,
     showTerminal,

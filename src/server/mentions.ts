@@ -147,7 +147,8 @@ export type ReferenceBook = ReturnType<typeof referenceBook>
 const KEEP = 40
 
 /** Where a workspace's agents talk: the terminals of its folder, and its chats by session. */
-export type Place = { key: string; dir: string | null; chats: string[] }
+/** Where agents speak: `ownRepo` says whether a bare #N names the folder's repository, never in a bot's home. */
+export type Place = { key: string; dir: string | null; chats: string[]; ownRepo: boolean }
 
 type ChatEntry = { kind?: string; text?: string }
 
@@ -174,9 +175,9 @@ export function mentionStore(book: ReferenceBook, orca: OrcaWorkspaces) {
   }
 
   /** Reads what the workspace's terminals show and its chats say now, and returns what they named so far. */
-  async function scan({ key, dir, chats }: Place): Promise<Mention[]> {
-    // a folder outside Git, a bot's home, has no repository: only URLs and owner/repo#N name something there
-    const repo = dir ? await book.repoOf(dir) : null
+  async function scan({ key, dir, chats, ownRepo }: Place): Promise<Mention[]> {
+    // a bot's home or a folder outside Git has no repository: only URLs and owner/repo#N name something there
+    const repo = dir && ownRepo ? await book.repoOf(dir) : null
     const rows = dir ? await orca.terminalsIn(dir) : []
     const texts = await Promise.all([
       ...rows.map((row) => orca.screenOf(row.handle).catch(() => '')),
