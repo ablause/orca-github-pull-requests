@@ -1004,7 +1004,7 @@ function FileRow({
   return html`<div>
     <div class="row" style="gap:0">
       <button
-        class=${showFolder ? 'list-row grow' : 'list-row grow tree-row'}
+        class=${`list-row grow${showFolder ? '' : ' tree-row'}${open ? ' current' : ''}`}
         style=${depth ? `padding-left:${4 + depth * TREE_INDENT}px` : ''}
         title=${file.filename}
         aria-expanded=${open}
@@ -1082,7 +1082,7 @@ function Files() {
   const node = (item: TreeNode<ChangedFile>, depth: number): unknown => {
     if (item.kind === 'file') return fileRow(item.file, depth)
     const expanded = !collapsed[item.path]
-    return html`<div key=${item.path} role="group">
+    return html`<div key=${item.path}>
       <button
         class="list-row tree-row"
         style=${`padding-left:${4 + depth * TREE_INDENT}px`}
@@ -1095,7 +1095,12 @@ function Files() {
       </button>
       ${
         expanded
-          ? html`<div class="tree-group" style=${`--guide:${11 + depth * TREE_INDENT}px`}>
+          ? html`<div
+              class="tree-group"
+              role="group"
+              aria-label=${item.path}
+              style=${`--guide:${11 + depth * TREE_INDENT}px`}
+            >
               ${item.children.map((child) => node(child, depth + 1))}
             </div>`
           : null
