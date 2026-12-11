@@ -28,6 +28,7 @@ import {
 } from '../../ui/format'
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/preact.mjs'
 import { buildFileTree, type TreeNode } from '../../ui/file-tree'
+import { parsePatch } from '../../ui/patch'
 import { HtmlBody, imageSources } from '../html-body'
 import { Icon, type IconName } from '../icon'
 import {
@@ -560,13 +561,35 @@ export function Reactions({ subjectId, reactions }: { subjectId: string; reactio
   </div>`
 }
 
+const DIFF_MARKER = { add: '+', del: '-', context: ' ', note: ' ' } as const
+
 function Diff({ patch, tail }: { patch: string; tail?: number }) {
-  const lines = patch.split('\n')
-  return html`<pre class="diff">
-${(tail ? lines.slice(-tail) : lines).map((line) => {
-      const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''
-      return html`<span class=${`line ${kind}`}>${line || ' '}</span>`
-    })}</pre>`
+  const rows = useMemo(() => {
+    const all = parsePatch(patch)
+    return tail ? all.slice(-tail) : all
+  }, [patch, tail])
+  const widest = Math.max(
+    0,
+    ...rows.map((row) => (row.kind === 'hunk' ? 0 : Math.max(row.oldLine ?? 0, row.newLine ?? 0)))
+  )
+  return html`<div class="diff" style=${`--num:${Math.max(2, String(widest).length)}ch`}>
+    <table>
+      <tbody>
+        ${rows.map((row) =>
+          row.kind === 'hunk'
+            ? html`<tr class="hunk">
+                <td colspan="4">${row.text}</td>
+              </tr>`
+            : html`<tr class=${row.kind}>
+                <td class="num">${row.oldLine ?? ''}</td>
+                <td class="num">${row.newLine ?? ''}</td>
+                <td class="marker">${DIFF_MARKER[row.kind]}</td>
+                <td class="code">${row.text || ' '}</td>
+              </tr>`
+        )}
+      </tbody>
+    </table>
+  </div>`
 }
 
 function ThreadView({ thread }: { thread: Thread }) {
