@@ -568,9 +568,9 @@ function Diff({ patch, tail }: { patch: string; tail?: number }) {
     const all = parsePatch(patch)
     return tail ? all.slice(-tail) : all
   }, [patch, tail])
-  const widest = Math.max(
-    0,
-    ...rows.map((row) => (row.kind === 'hunk' ? 0 : Math.max(row.oldLine ?? 0, row.newLine ?? 0)))
+  const widest = rows.reduce(
+    (max, row) => (row.kind === 'hunk' ? max : Math.max(max, row.oldLine ?? 0, row.newLine ?? 0)),
+    0
   )
   return html`<div class="diff" style=${`--num:${Math.max(2, String(widest).length)}ch`}>
     <table>

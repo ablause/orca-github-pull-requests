@@ -229,17 +229,17 @@ h1 { font-size: 13px; font-weight: 600; line-height: 1.45; margin: 0; overflow-w
 }
 .diff table { border-collapse: collapse; min-width: 100%; font-family: "SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace; font-size: 10.5px; line-height: 1.7; }
 .diff td { padding: 0; white-space: pre; vertical-align: top; }
-.diff .num { position: sticky; width: var(--num, 3ch); min-width: var(--num, 3ch); padding: 0 6px; text-align: right; color: var(--muted-fg); opacity: .7; background: var(--track); user-select: none; }
+.diff .num { position: sticky; width: var(--num, 3ch); min-width: var(--num, 3ch); box-sizing: content-box; padding: 0 6px; text-align: right; color: color-mix(in srgb, var(--muted-fg) 70%, transparent); background: var(--track); user-select: none; }
 .diff .num:first-child { left: 0; }
 .diff .num + .num { left: calc(var(--num, 3ch) + 12px); border-right: 1px solid var(--border); }
-.diff .marker { width: 1ch; padding: 0 4px 0 8px; user-select: none; }
+.diff .marker { position: sticky; left: calc(2 * (var(--num, 3ch) + 12px) + 1px); box-sizing: content-box; width: 1ch; padding: 0 4px 0 8px; background: var(--track); user-select: none; }
 .diff .code { width: 100%; padding-right: 12px; }
 .diff tr.add { background: var(--diff-add); }
-.diff tr.add .num { background: var(--diff-add-gutter); opacity: 1; }
-.diff tr.add .marker { color: var(--success-text); }
+.diff tr.add .num { background: var(--diff-add-gutter); color: var(--muted-fg); }
+.diff tr.add .marker { background: var(--diff-add); color: var(--success-text); }
 .diff tr.del { background: var(--diff-del); }
-.diff tr.del .num { background: var(--diff-del-gutter); opacity: 1; }
-.diff tr.del .marker { color: var(--destructive); }
+.diff tr.del .num { background: var(--diff-del-gutter); color: var(--muted-fg); }
+.diff tr.del .marker { background: var(--diff-del); color: var(--destructive); }
 .diff tr.note .code { color: var(--muted-fg); font-style: italic; }
 .diff tr.hunk td { padding: 3px 8px; color: var(--muted-fg); background: color-mix(in srgb, var(--muted-fg) 8%, var(--track)); }
 .diff tr.hunk:not(:first-child) td { border-top: 1px solid var(--border); }

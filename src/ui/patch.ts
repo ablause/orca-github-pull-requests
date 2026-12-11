@@ -8,7 +8,9 @@ const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 export function parsePatch(patch: string): PatchRow[] {
   let oldLine = 0
   let newLine = 0
-  return patch.split('\n').map((line): PatchRow => {
+  const lines = patch.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines.map((line): PatchRow => {
     const hunk = HUNK.exec(line)
     if (hunk) {
       oldLine = Number(hunk[1])

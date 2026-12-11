@@ -23,3 +23,7 @@ test('a patch row carries its old and new line numbers from the hunk header', ()
     { kind: 'note', oldLine: null, newLine: null, text: 'No newline at end of file' }
   ])
 })
+
+test('a patch ending with a newline gets no extra line', () => {
+  assert.equal(parsePatch('@@ -1 +1 @@\n-a\n+b\n').length, 3)
+})
