@@ -1004,7 +1004,7 @@ function FileRow({
   return html`<div>
     <div class="row" style="gap:0">
       <button
-        class="list-row grow"
+        class=${showFolder ? 'list-row grow' : 'list-row grow tree-row'}
         style=${depth ? `padding-left:${4 + depth * TREE_INDENT}px` : ''}
         title=${file.filename}
         aria-expanded=${open}
@@ -1084,14 +1084,14 @@ function Files() {
     const expanded = !collapsed[item.path]
     return html`<div key=${item.path} role="group">
       <button
-        class="list-row tree-folder"
+        class="list-row tree-row"
         style=${`padding-left:${4 + depth * TREE_INDENT}px`}
         title=${item.path}
         aria-expanded=${expanded}
         onClick=${() => setCollapsed({ ...collapsed, [item.path]: expanded })}
       >
         <${Icon} name=${expanded ? 'chevronDown' : 'chevronRight'} size=${14} class="muted" />
-        <span class="primary grow">${item.name}</span>
+        <span class="body"><span class="primary">${item.name}</span></span>
       </button>
       ${
         expanded

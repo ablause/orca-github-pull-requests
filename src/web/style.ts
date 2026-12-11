@@ -227,10 +227,11 @@ h1 { font-size: 13px; font-weight: 600; line-height: 1.45; margin: 0; overflow-w
 .diff .add { background: color-mix(in srgb, var(--success) 14%, transparent); color: inherit; }
 .diff .del { background: color-mix(in srgb, var(--destructive) 14%, transparent); color: inherit; }
 .diff .hunk { color: var(--muted-fg); }
-.tree-folder { min-height: 26px; gap: 4px; }
-.tree-folder .primary { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row.tree-row { min-height: 26px; padding-top: 2px; padding-bottom: 2px; }
+.list-row.tree-row > .icon { flex: none; }
 .tree-group { position: relative; }
 .tree-group::before { content: ""; position: absolute; left: var(--guide); top: 0; bottom: 0; width: 1px; background: var(--border); }
+.tree-group .diff { position: relative; }
 .list:hover .tree-group::before { background: color-mix(in srgb, var(--muted-fg) 40%, transparent); }
 .file-status { width: 12px; text-align: center; font-size: 10px; font-weight: 700; flex: none; }
 
