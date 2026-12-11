@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { buildFileTree, type TreeNode } from './file-tree'
+import { buildFileTree, folderPaths, type TreeNode } from './file-tree'
 
 const shape = (nodes: TreeNode<{ filename: string }>[]): unknown[] =>
   nodes.map((n) => (n.kind === 'file' ? n.name : { [n.name]: shape(n.children) }))
@@ -16,6 +16,5 @@ test('a folder holding a single folder is compacted into one row', () => {
     { filename: 'src/web/style.ts' }
   ])
   assert.deepEqual(shape(tree), [{ 'src/web': [{ views: ['issue.ts', 'list.ts'] }, 'style.ts'] }])
-  const folder = tree[0]
-  assert.equal(folder.kind === 'folder' && folder.path, 'src/web')
+  assert.deepEqual(folderPaths(tree), ['src/web', 'src/web/views'])
 })

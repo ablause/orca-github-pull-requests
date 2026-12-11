@@ -40,6 +40,14 @@ export const ICONS = {
   chevronRight: [['path', { d: 'm9 18 6-6-6-6' }]],
   chevronLeft: [['path', { d: 'm15 18-6-6 6-6' }]],
   chevronDown: [['path', { d: 'm6 9 6 6 6-6' }]],
+  chevronsDownUp: [
+    ['path', { d: 'm7 20 5-5 5 5' }],
+    ['path', { d: 'm7 4 5 5 5-5' }]
+  ],
+  chevronsUpDown: [
+    ['path', { d: 'm7 15 5 5 5-5' }],
+    ['path', { d: 'm7 9 5-5 5 5' }]
+  ],
   folder: [
     [
       'path',

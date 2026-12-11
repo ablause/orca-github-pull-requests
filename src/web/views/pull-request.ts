@@ -27,7 +27,7 @@ import {
   type Tone
 } from '../../ui/format'
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/preact.mjs'
-import { buildFileTree, type TreeNode } from '../../ui/file-tree'
+import { buildFileTree, folderPaths, type TreeNode } from '../../ui/file-tree'
 import { parsePatch } from '../../ui/patch'
 import { HtmlBody, imageSources } from '../html-body'
 import { Icon, type IconName } from '../icon'
@@ -1082,6 +1082,7 @@ function Files() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [mode, setMode] = useState<FilesMode>(savedFilesMode)
   const tree = useMemo(() => (files && 'list' in files ? buildFileTree(files.list) : []), [files])
+  const folders = useMemo(() => folderPaths(tree), [tree])
   if (!files) return html`<p class="empty">Loading the changed files...</p>`
   if ('error' in files) return html`<p class="notice danger">${files.error}</p>`
   if (files.list.length === 0) return html`<p class="empty">No changed files.</p>`
@@ -1093,6 +1094,8 @@ function Files() {
       localStorage.setItem(FILES_MODE_KEY, next)
     } catch {}
   }
+  const anyExpanded = folders.some((path) => !collapsed[path])
+  const foldAll = () => setCollapsed(anyExpanded ? Object.fromEntries(folders.map((path) => [path, true])) : {})
   const fileRow = (file: ChangedFile, depth: number) =>
     html`<${FileRow}
       key=${file.filename}
@@ -1135,6 +1138,18 @@ function Files() {
     ${files.truncated ? html`<p class="notice warning">Only the first 300 files are shown.</p>` : null}
     <div class="row">
       <span class="xs muted grow">${files.list.length} ${files.list.length === 1 ? 'file' : 'files'} changed</span>
+      ${
+        mode === 'tree' && folders.length > 0
+          ? html`<button
+              class="icon-btn"
+              title=${anyExpanded ? 'Collapse all folders' : 'Expand all folders'}
+              aria-label=${anyExpanded ? 'Collapse all folders' : 'Expand all folders'}
+              onClick=${foldAll}
+            >
+              <${Icon} name=${anyExpanded ? 'chevronsDownUp' : 'chevronsUpDown'} size=${14} />
+            </button>`
+          : null
+      }
       <button
         class="icon-btn"
         title=${mode === 'tree' ? 'View as list' : 'View as tree'}

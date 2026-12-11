@@ -39,3 +39,8 @@ function byKindThenName<F>(a: TreeNode<F>, b: TreeNode<F>): number {
   if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
   return a.name.localeCompare(b.name)
 }
+
+/** Every folder of the tree, outermost first, as the keys its rows fold under. */
+export function folderPaths<F>(nodes: TreeNode<F>[]): string[] {
+  return nodes.flatMap((node) => (node.kind === 'folder' ? [node.path, ...folderPaths(node.children)] : []))
+}
