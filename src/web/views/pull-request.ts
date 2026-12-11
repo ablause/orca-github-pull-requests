@@ -4,6 +4,7 @@
 import type {
   AgentQuestion,
   Actor,
+  ChangedFile,
   Check,
   Commit,
   FixTarget,
@@ -26,6 +27,8 @@ import {
   type Tone
 } from '../../ui/format'
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/preact.mjs'
+import { buildFileTree, folderPaths, type TreeNode } from '../../ui/file-tree'
+import { parsePatch } from '../../ui/patch'
 import { HtmlBody, imageSources } from '../html-body'
 import { Icon, type IconName } from '../icon'
 import {
@@ -558,13 +561,35 @@ export function Reactions({ subjectId, reactions }: { subjectId: string; reactio
   </div>`
 }
 
+const DIFF_MARKER = { add: '+', del: '-', context: ' ', note: ' ' } as const
+
 function Diff({ patch, tail }: { patch: string; tail?: number }) {
-  const lines = patch.split('\n')
-  return html`<pre class="diff">
-${(tail ? lines.slice(-tail) : lines).map((line) => {
-      const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''
-      return html`<span class=${`line ${kind}`}>${line || ' '}</span>`
-    })}</pre>`
+  const rows = useMemo(() => {
+    const all = parsePatch(patch)
+    return tail ? all.slice(-tail) : all
+  }, [patch, tail])
+  const widest = rows.reduce(
+    (max, row) => (row.kind === 'hunk' ? max : Math.max(max, row.oldLine ?? 0, row.newLine ?? 0)),
+    0
+  )
+  return html`<div class="diff" style=${`--num:${Math.max(2, String(widest).length)}ch`}>
+    <table>
+      <tbody>
+        ${rows.map((row) =>
+          row.kind === 'hunk'
+            ? html`<tr class="hunk">
+                <td colspan="4">${row.text}</td>
+              </tr>`
+            : html`<tr class=${row.kind}>
+                <td class="num">${row.oldLine ?? ''}</td>
+                <td class="num">${row.newLine ?? ''}</td>
+                <td class="marker">${DIFF_MARKER[row.kind]}</td>
+                <td class="code">${row.text || ' '}</td>
+              </tr>`
+        )}
+      </tbody>
+    </table>
+  </div>`
 }
 
 function ThreadView({ thread }: { thread: Thread }) {
@@ -970,68 +995,172 @@ const FILE_STATUS: Record<string, { letter: string; tone: Tone }> = {
   modified: { letter: 'M', tone: 'warning' }
 }
 
+type FilesMode = 'tree' | 'list'
+const FILES_MODE_KEY = 'files.mode'
+const TREE_INDENT = 12
+
+function savedFilesMode(): FilesMode {
+  try {
+    return localStorage.getItem(FILES_MODE_KEY) === 'list' ? 'list' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
+
+function FileRow({
+  file,
+  depth,
+  showFolder,
+  open,
+  onToggle
+}: {
+  file: ChangedFile
+  depth: number
+  showFolder: boolean
+  open: boolean
+  onToggle: () => void
+}) {
+  const { patches, view } = useAppState()
+  const status = FILE_STATUS[file.status] ?? { letter: 'M', tone: 'warning' as Tone }
+  const slash = file.filename.lastIndexOf('/')
+  const patch = patches[file.filename]
+  return html`<div>
+    <div class="row" style="gap:0">
+      <button
+        class=${`list-row grow${showFolder ? '' : ' tree-row'}${open ? ' current' : ''}`}
+        style=${depth ? `padding-left:${4 + depth * TREE_INDENT}px` : ''}
+        title=${file.filename}
+        aria-expanded=${open}
+        onClick=${() => {
+          onToggle()
+          void loadPatch(file.filename)
+        }}
+      >
+        <span class=${`file-status tone-${status.tone}`}>${status.letter}</span>
+        <span class="body">
+          <span class="primary">${file.filename.slice(slash + 1)}</span>
+          ${showFolder && slash > 0 ? html`<span class="secondary">${file.filename.slice(0, slash)}</span>` : null}
+        </span>
+        ${
+          file.additions || file.deletions
+            ? html`<span class="side"
+                ><span class="add">+${file.additions}</span><span class="del">-${file.deletions}</span></span
+              >`
+            : null
+        }
+      </button>
+      ${
+        view.kind === 'workspace' && file.status !== 'removed'
+          ? html`<button
+              class="icon-btn"
+              title="Open in the editor"
+              aria-label=${`Open ${file.filename} in the editor`}
+              onClick=${() => openFile(file.filename)}
+            >
+              <${Icon} name="externalLink" size=${14} />
+            </button>`
+          : null
+      }
+    </div>
+    ${
+      open
+        ? patch === undefined || patch === 'loading'
+          ? html`<p class="xs muted" style="margin:0;padding:4px 6px">Loading the diff...</p>`
+          : patch === null
+            ? html`<p class="xs muted" style="margin:0;padding:4px 6px">
+                No diff on GitHub: the file is binary or too large.
+              </p>`
+            : html`<div style="padding:4px 0 8px"><${Diff} patch=${patch} /></div>`
+        : null
+    }
+  </div>`
+}
+
 function Files() {
-  const { files, patches, view } = useAppState()
+  const { files } = useAppState()
   const [open, setOpen] = useState<Record<string, boolean>>({})
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  const [mode, setMode] = useState<FilesMode>(savedFilesMode)
+  const tree = useMemo(() => (files && 'list' in files ? buildFileTree(files.list) : []), [files])
+  const folders = useMemo(() => folderPaths(tree), [tree])
   if (!files) return html`<p class="empty">Loading the changed files...</p>`
   if ('error' in files) return html`<p class="notice danger">${files.error}</p>`
   if (files.list.length === 0) return html`<p class="empty">No changed files.</p>`
+
+  const switchMode = () => {
+    const next: FilesMode = mode === 'tree' ? 'list' : 'tree'
+    setMode(next)
+    try {
+      localStorage.setItem(FILES_MODE_KEY, next)
+    } catch {}
+  }
+  const anyExpanded = folders.some((path) => !collapsed[path])
+  const foldAll = () => setCollapsed(anyExpanded ? Object.fromEntries(folders.map((path) => [path, true])) : {})
+  const fileRow = (file: ChangedFile, depth: number) =>
+    html`<${FileRow}
+      key=${file.filename}
+      file=${file}
+      depth=${depth}
+      showFolder=${mode === 'list'}
+      open=${!!open[file.filename]}
+      onToggle=${() => setOpen({ ...open, [file.filename]: !open[file.filename] })}
+    />`
+  const node = (item: TreeNode<ChangedFile>, depth: number): unknown => {
+    if (item.kind === 'file') return fileRow(item.file, depth)
+    const expanded = !collapsed[item.path]
+    return html`<div key=${item.path}>
+      <button
+        class="list-row tree-row"
+        style=${`padding-left:${4 + depth * TREE_INDENT}px`}
+        title=${item.path}
+        aria-expanded=${expanded}
+        onClick=${() => setCollapsed({ ...collapsed, [item.path]: expanded })}
+      >
+        <${Icon} name=${expanded ? 'chevronDown' : 'chevronRight'} size=${14} class="muted" />
+        <span class="body"><span class="primary">${item.name}</span></span>
+      </button>
+      ${
+        expanded
+          ? html`<div
+              class="tree-group"
+              role="group"
+              aria-label=${item.path}
+              style=${`--guide:${11 + depth * TREE_INDENT}px`}
+            >
+              ${item.children.map((child) => node(child, depth + 1))}
+            </div>`
+          : null
+      }
+    </div>`
+  }
+
   return html`<div class="stack" style="gap:4px">
     ${files.truncated ? html`<p class="notice warning">Only the first 300 files are shown.</p>` : null}
-    <div class="list">
-      ${files.list.map((file) => {
-        const status = FILE_STATUS[file.status] ?? { letter: 'M', tone: 'warning' as Tone }
-        const slash = file.filename.lastIndexOf('/')
-        const patch = patches[file.filename]
-        return html`<div key=${file.filename}>
-          <div class="row" style="gap:0">
-            <button
-              class="list-row grow"
-              aria-expanded=${!!open[file.filename]}
-              onClick=${() => {
-                setOpen({ ...open, [file.filename]: !open[file.filename] })
-                void loadPatch(file.filename)
-              }}
+    <div class="row">
+      <span class="xs muted grow">${files.list.length} ${files.list.length === 1 ? 'file' : 'files'} changed</span>
+      ${
+        mode === 'tree' && folders.length > 0
+          ? html`<button
+              class="icon-btn"
+              title=${anyExpanded ? 'Collapse all folders' : 'Expand all folders'}
+              aria-label=${anyExpanded ? 'Collapse all folders' : 'Expand all folders'}
+              onClick=${foldAll}
             >
-              <span class=${`file-status tone-${status.tone}`}>${status.letter}</span>
-              <span class="body">
-                <span class="primary">${file.filename.slice(slash + 1)}</span>
-                ${slash > 0 ? html`<span class="secondary">${file.filename.slice(0, slash)}</span>` : null}
-              </span>
-              ${
-                file.additions || file.deletions
-                  ? html`<span class="side"
-                      ><span class="add">+${file.additions}</span><span class="del">-${file.deletions}</span></span
-                    >`
-                  : null
-              }
-            </button>
-            ${
-              view.kind === 'workspace' && file.status !== 'removed'
-                ? html`<button
-                    class="icon-btn"
-                    title="Open in the editor"
-                    aria-label=${`Open ${file.filename} in the editor`}
-                    onClick=${() => openFile(file.filename)}
-                  >
-                    <${Icon} name="externalLink" size=${14} />
-                  </button>`
-                : null
-            }
-          </div>
-          ${
-            open[file.filename]
-              ? patch === undefined || patch === 'loading'
-                ? html`<p class="xs muted" style="margin:0;padding:4px 6px">Loading the diff...</p>`
-                : patch === null
-                  ? html`<p class="xs muted" style="margin:0;padding:4px 6px">
-                      No diff on GitHub: the file is binary or too large.
-                    </p>`
-                  : html`<div style="padding:4px 0 8px"><${Diff} patch=${patch} /></div>`
-              : null
-          }
-        </div>`
-      })}
+              <${Icon} name=${anyExpanded ? 'chevronsDownUp' : 'chevronsUpDown'} size=${14} />
+            </button>`
+          : null
+      }
+      <button
+        class="icon-btn"
+        title=${mode === 'tree' ? 'View as list' : 'View as tree'}
+        aria-label=${mode === 'tree' ? 'View as list' : 'View as tree'}
+        onClick=${switchMode}
+      >
+        <${Icon} name=${mode === 'tree' ? 'list' : 'listTree'} size=${14} />
+      </button>
+    </div>
+    <div class="list">
+      ${mode === 'tree' ? tree.map((item) => node(item, 0)) : files.list.map((file) => fileRow(file, 0))}
     </div>
   </div>`
 }

@@ -39,6 +39,38 @@ export const ICONS = {
   loaderCircle: [['path', { d: 'M21 12a9 9 0 1 1-6.219-8.56' }]],
   chevronRight: [['path', { d: 'm9 18 6-6-6-6' }]],
   chevronLeft: [['path', { d: 'm15 18-6-6 6-6' }]],
+  chevronDown: [['path', { d: 'm6 9 6 6 6-6' }]],
+  chevronsDownUp: [
+    ['path', { d: 'm7 20 5-5 5 5' }],
+    ['path', { d: 'm7 4 5 5 5-5' }]
+  ],
+  chevronsUpDown: [
+    ['path', { d: 'm7 15 5 5 5-5' }],
+    ['path', { d: 'm7 9 5-5 5 5' }]
+  ],
+  folder: [
+    [
+      'path',
+      {
+        d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'
+      }
+    ]
+  ],
+  listTree: [
+    ['path', { d: 'M8 5h13' }],
+    ['path', { d: 'M13 12h8' }],
+    ['path', { d: 'M13 19h8' }],
+    ['path', { d: 'M3 10a2 2 0 0 0 2 2h3' }],
+    ['path', { d: 'M3 5v12a2 2 0 0 0 2 2h3' }]
+  ],
+  list: [
+    ['path', { d: 'M3 5h.01' }],
+    ['path', { d: 'M3 12h.01' }],
+    ['path', { d: 'M3 19h.01' }],
+    ['path', { d: 'M8 5h13' }],
+    ['path', { d: 'M8 12h13' }],
+    ['path', { d: 'M8 19h13' }]
+  ],
   externalLink: [
     ['path', { d: 'M15 3h6v6' }],
     ['path', { d: 'M10 14 21 3' }],

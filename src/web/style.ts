@@ -222,11 +222,33 @@ h1 { font-size: 13px; font-weight: 600; line-height: 1.45; margin: 0; overflow-w
 .thumb:hover { border-color: var(--ring); }
 
 /* diffs */
-.diff { margin: 0; overflow-x: auto; font-size: 10.5px; line-height: 1.6; border: 1px solid var(--border); border-radius: var(--radius); background: var(--track); }
-.diff .line { display: block; white-space: pre; padding: 0 8px; }
-.diff .add { background: color-mix(in srgb, var(--success) 14%, transparent); color: inherit; }
-.diff .del { background: color-mix(in srgb, var(--destructive) 14%, transparent); color: inherit; }
-.diff .hunk { color: var(--muted-fg); }
+.diff {
+  --diff-add: color-mix(in srgb, var(--success) 10%, var(--track)); --diff-add-gutter: color-mix(in srgb, var(--success) 22%, var(--track));
+  --diff-del: color-mix(in srgb, var(--destructive) 10%, var(--track)); --diff-del-gutter: color-mix(in srgb, var(--destructive) 22%, var(--track));
+  overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--track);
+}
+.diff table { border-collapse: collapse; min-width: 100%; font-family: "SF Mono", SFMono-Regular, ui-monospace, Menlo, monospace; font-size: 10.5px; line-height: 1.7; }
+.diff td { padding: 0; white-space: pre; vertical-align: top; }
+.diff .num { position: sticky; width: var(--num, 3ch); min-width: var(--num, 3ch); box-sizing: content-box; padding: 0 6px; text-align: right; color: color-mix(in srgb, var(--muted-fg) 70%, transparent); background: var(--track); user-select: none; }
+.diff .num:first-child { left: 0; }
+.diff .num + .num { left: calc(var(--num, 3ch) + 12px); border-right: 1px solid var(--border); }
+.diff .marker { position: sticky; left: calc(2 * (var(--num, 3ch) + 12px) + 1px); box-sizing: content-box; width: 1ch; padding: 0 4px 0 8px; background: var(--track); user-select: none; }
+.diff .code { width: 100%; padding-right: 12px; }
+.diff tr.add { background: var(--diff-add); color: var(--fg); }
+.diff tr.add .num { background: var(--diff-add-gutter); color: var(--muted-fg); }
+.diff tr.add .marker { background: var(--diff-add); color: var(--success-text); }
+.diff tr.del { background: var(--diff-del); color: var(--fg); }
+.diff tr.del .num { background: var(--diff-del-gutter); color: var(--muted-fg); }
+.diff tr.del .marker { background: var(--diff-del); color: var(--destructive); }
+.diff tr.note .code { color: var(--muted-fg); font-style: italic; }
+.diff tr.hunk td { padding: 3px 8px; color: var(--muted-fg); background: color-mix(in srgb, var(--muted-fg) 8%, var(--track)); }
+.diff tr.hunk:not(:first-child) td { border-top: 1px solid var(--border); }
+.list-row.tree-row { min-height: 26px; padding-top: 2px; padding-bottom: 2px; }
+.list-row.tree-row > .icon { flex: none; }
+.tree-group { position: relative; }
+.tree-group::before { content: ""; position: absolute; left: var(--guide); top: 0; bottom: 0; width: 1px; background: var(--border); }
+.tree-group .diff { position: relative; }
+.list:hover .tree-group::before { background: color-mix(in srgb, var(--muted-fg) 40%, transparent); }
 .file-status { width: 12px; text-align: center; font-size: 10px; font-weight: 700; flex: none; }
 
 /* GitHub's rendered bodies, in Orca's type */
