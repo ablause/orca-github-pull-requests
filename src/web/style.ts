@@ -234,10 +234,10 @@ h1 { font-size: 13px; font-weight: 600; line-height: 1.45; margin: 0; overflow-w
 .diff .num + .num { left: calc(var(--num, 3ch) + 12px); border-right: 1px solid var(--border); }
 .diff .marker { position: sticky; left: calc(2 * (var(--num, 3ch) + 12px) + 1px); box-sizing: content-box; width: 1ch; padding: 0 4px 0 8px; background: var(--track); user-select: none; }
 .diff .code { width: 100%; padding-right: 12px; }
-.diff tr.add { background: var(--diff-add); }
+.diff tr.add { background: var(--diff-add); color: var(--fg); }
 .diff tr.add .num { background: var(--diff-add-gutter); color: var(--muted-fg); }
 .diff tr.add .marker { background: var(--diff-add); color: var(--success-text); }
-.diff tr.del { background: var(--diff-del); }
+.diff tr.del { background: var(--diff-del); color: var(--fg); }
 .diff tr.del .num { background: var(--diff-del-gutter); color: var(--muted-fg); }
 .diff tr.del .marker { background: var(--diff-del); color: var(--destructive); }
 .diff tr.note .code { color: var(--muted-fg); font-style: italic; }
