@@ -155,7 +155,7 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
       page: mapPullRequest({ ...repository, pullRequest: newest })
     }
   }
-  const latest = (repository.latest.nodes as Raw[]).find(sameRepo)
+  const latest = ((repository.latest?.nodes ?? []) as Raw[]).find(sameRepo)
   if (latest) return { located: { repo, number: latest.number }, repo, light: null, page: null }
   return {
     located: { repo: null, reason: 'No pull request for this branch.', branch },
