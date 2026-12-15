@@ -82,6 +82,7 @@ export const branchQuery = (featureBranch: boolean) => `
 query ($owner: String!, $name: String!, $head: String!) {
   repository(owner: $owner, name: $name) {
     ${REPOSITORY_FIELDS}
+    defaultBranchRef { name }
     open: pullRequests(headRefName: $head, states: [OPEN], first: 5, orderBy: { field: UPDATED_AT, direction: DESC }) {
       nodes { number headRepository { nameWithOwner } }
     }
