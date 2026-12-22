@@ -29,3 +29,26 @@ test('review conversations are answered in the agent chat, never on GitHub', asy
   assert.match(prompt, /Tell me here where you disagree and why\./)
   assert.match(prompt, /Do not reply to or resolve the conversations on GitHub\./)
 })
+
+test('a failing log says when it is cut and how to read all of it', async () => {
+  const check = {
+    __typename: 'CheckRun',
+    name: 'test',
+    status: 'COMPLETED',
+    conclusion: 'FAILURE',
+    detailsUrl: 'https://github.com/acme/app/actions/runs/1/job/23'
+  }
+  const prompt = async (log: string[]) => {
+    await answer({ checks: [check] }, log)
+    return fixPrompt('acme/app', 42, { kind: 'checks' })
+  }
+  const lines = Array.from({ length: 41 }, (_, index) => `line ${index + 1}`)
+  const notice = /Only the end of .* log\. All of it: gh run view --job 23 --log-failed -R acme\/app\n```\n/
+  const cut = await prompt(lines)
+  assert.match(cut, notice)
+  assert.ok(!cut.includes('line 1\n') && cut.includes('line 2\n') && cut.includes('line 41\n'))
+  // one line too long for the message is cut too
+  assert.match(await prompt(['x'.repeat(6_001)]), notice)
+  const whole = await prompt(lines.slice(1))
+  assert.ok(whole.includes('line 2\n') && !whole.includes('Only the end'))
+})
