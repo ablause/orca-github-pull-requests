@@ -41,7 +41,7 @@ query ($owner: String!, $name: String!, $number: Int!) {
 
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED', 'ERROR'])
 
-/** The last lines of a GitHub Actions job's failed steps, without gh's job and step prefix columns. */
+/** The last lines of a GitHub Actions job's failed steps, without gh's job and step prefix columns, under a line saying what was cut. */
 async function failedLog(repo: string, url: string): Promise<string | null> {
   const job = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(url)?.[1]
   if (!job) return null
@@ -57,7 +57,11 @@ async function failedLog(repo: string, url: string): Promise<string | null> {
           .replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?/, '')
       )
       .filter((line) => line.trim())
-    return lines.slice(-LOG_LINES).join('\n').slice(-LOG_CHARS)
+    if (lines.length === 0) return null
+    const full = lines.join('\n')
+    const shown = lines.slice(-LOG_LINES).join('\n').slice(-LOG_CHARS)
+    const cut = `Only the end of the failed steps' log. All of it: gh run view --job ${job} --log-failed -R ${repo}`
+    return shown === full ? quoted(shown) : `${cut}\n${quoted(shown)}`
   } catch {
     return null
   }
@@ -120,7 +124,7 @@ export async function fixPrompt(repo: string, number: number, target: FixTarget)
           const label = check.name ?? check.context ?? 'check'
           const url = check.detailsUrl ?? check.targetUrl ?? null
           const log = url ? await failedLog(repo, url) : null
-          return [`### ${label}`, url ?? '', log ? quoted(log) : 'No log excerpt available: open the link.']
+          return [`### ${label}`, url ?? '', log ?? 'No log excerpt available: open the link.']
             .filter(Boolean)
             .join('\n')
         })
@@ -140,7 +144,7 @@ export async function fixPrompt(repo: string, number: number, target: FixTarget)
       if (threads.length === 0) return `${intro}\n\nNo unresolved review conversation is left.`
       return [
         intro,
-        `Address ${threads.length === 1 ? 'this review conversation' : `these ${threads.length} review conversations`}: change the code where the reviewer is right, and say where you disagree and why. Then push.`,
+        `Address ${threads.length === 1 ? 'this review conversation' : `these ${threads.length} review conversations`}: change the code where the reviewer is right, then push. Tell me here where you disagree and why. Do not reply to or resolve the conversations on GitHub.`,
         UNTRUSTED_NOTE,
         ...threads.map(threadText)
       ].join('\n\n')
