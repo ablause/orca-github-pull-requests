@@ -140,7 +140,7 @@ export async function fixPrompt(repo: string, number: number, target: FixTarget)
       if (threads.length === 0) return `${intro}\n\nNo unresolved review conversation is left.`
       return [
         intro,
-        `Address ${threads.length === 1 ? 'this review conversation' : `these ${threads.length} review conversations`}: change the code where the reviewer is right, and say where you disagree and why. Then push.`,
+        `Address ${threads.length === 1 ? 'this review conversation' : `these ${threads.length} review conversations`}: change the code where the reviewer is right, then push. Tell me here where you disagree and why. Do not reply to or resolve the conversations on GitHub.`,
         UNTRUSTED_NOTE,
         ...threads.map(threadText)
       ].join('\n\n')
