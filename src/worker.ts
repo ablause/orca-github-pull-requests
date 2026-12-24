@@ -53,7 +53,9 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** The workspace probe, keeping the full page a branch lookup brings so `pr.get` reuses it. */
   async function probeWorkspace(dir: string, force: boolean, maxAgeMs?: number) {
-    const answer = await probe.workspace(dir, force, maxAgeMs)
+    return seeded(await probe.workspace(dir, force, maxAgeMs))
+  }
+  function seeded(answer: Probe): Probe {
     if (answer.status === 'found' && answer.page) {
       pullRequest.seed(answer.repo, answer.number, answer.fingerprint, answer.page)
     }
@@ -135,6 +137,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     const dir = await resolveWorkspaceDir(target.workspace)
     if (!dir) {
+      const remote = await workspaces.remoteWorktree(target.workspace)
+      if (remote?.repo) return seeded(await probe.remote(remote.repo, remote.branch, force, maxAgeMs ?? undefined))
+      if (remote) {
+        return {
+          status: 'none' as const,
+          reason: "Could not find this project's GitHub repository.",
+          branch: remote.branch,
+          repo: null,
+          nextCheckMs: 60_000,
+          checkedAt: Date.now()
+        }
+      }
       return {
         status: 'none' as const,
         reason: target.workspace.branch ? 'Could not find this workspace folder.' : 'This workspace has no Git branch.',

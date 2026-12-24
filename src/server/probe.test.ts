@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { lightFrom, PROBE_QUERY } from './probe.ts'
+import { lightFrom, PROBE_QUERY, prober } from './probe.ts'
 import { branchQuery } from './query.ts'
 
 const state = {
@@ -30,4 +30,54 @@ test('a default branch asks only for its open PRs', () => {
   // a PR merged from `main` long ago would otherwise show in every checkout of `main`
   assert.ok(!/latest:|newest:/.test(branchQuery(false)))
   assert.match(branchQuery(true), /latest:/)
+})
+
+/** A GitHub answering a branch lookup from `answer`, counting the lookups. */
+function remoteGitHub(answer: (branch: string) => unknown) {
+  const asked: string[] = []
+  const lookup = (async (repo: string, branch: string) => {
+    asked.push(`${repo}@${branch}`)
+    return answer(branch)
+  }) as never
+  return { probe: prober(lookup), asked }
+}
+
+test("a remote workspace's branch finds its pull request without a folder, and asks again only once stale", async () => {
+  const light = lightFrom({ ...state, commits: lastCommit })
+  const { probe, asked } = remoteGitHub(() => ({
+    located: { repo: 'acme/app', number: 8 },
+    repo: 'acme/app',
+    light,
+    page: null
+  }))
+  const found = await probe.remote('acme/app', 'feat/ssh', false)
+  assert.equal(found.status, 'found')
+  assert.equal(found.status === 'found' && found.number, 8)
+  assert.equal(found.status === 'found' && found.fingerprint, light.fingerprint)
+  await probe.remote('acme/app', 'feat/ssh', false)
+  assert.deepEqual(asked, ['acme/app@feat/ssh'])
+})
+
+test('a remote branch without a pull request still names its repository, so its list shows', async () => {
+  const { probe } = remoteGitHub((branch) => ({
+    located: { repo: null, reason: 'No pull request for this branch.', branch },
+    repo: 'acme/app',
+    light: null,
+    page: null
+  }))
+  const none = await probe.remote('acme/app', 'feat/none', false)
+  assert.equal(none.status, 'none')
+  assert.equal(none.repo, 'acme/app')
+  assert.equal(none.branch, 'feat/none')
+})
+
+test('a remote lookup GitHub refuses says why and waits out the interval instead of retrying', async () => {
+  const { probe, asked } = remoteGitHub(() => {
+    throw new Error('Could not resolve to a Repository')
+  })
+  const first = await probe.remote('acme/gone', 'feat/x', false)
+  assert.equal(first.status, 'none')
+  assert.match(first.status === 'none' ? first.reason : '', /Could not resolve/)
+  await probe.remote('acme/gone', 'feat/x', false)
+  assert.equal(asked.length, 1)
 })

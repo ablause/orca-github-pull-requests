@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, hostError, test } from 'orca/testing'
-import { agentTerminal, chatSessions, insideWorktree, orcaWorkspaces, samePath } from './workspace.ts'
+import { agentTerminal, chatSessions, githubRepoOf, insideWorktree, orcaWorkspaces, samePath } from './workspace.ts'
 
 test('a PR file opens only inside its worktree', () => {
   assert.equal(insideWorktree('/repo', 'src/app.ts'), 'src/app.ts')
@@ -81,7 +81,15 @@ const WORKSPACES = [
   },
   { id: 'folder:bot', kind: 'folder', name: 'Bot', path: '/home/bot', branch: null, hostId: null },
   { id: 'folder:shared', kind: 'folder', name: 'Shared', path: '/home/shared', branch: null, hostId: 'local' },
-  { id: 'wt-ssh', kind: 'worktree', name: 'Remote', path: '/work/a', branch: 'feat/a', hostId: 'ssh:box' }
+  {
+    id: 'wt-ssh',
+    kind: 'worktree',
+    name: 'Remote',
+    path: '/work/a',
+    branch: 'refs/heads/feat/a',
+    projectId: 'p-ssh',
+    hostId: 'ssh:box'
+  }
 ]
 const TERMINALS: Record<string, { id: string }[]> = {
   'wt-a': [{ id: 'term_shell' }, { id: 'term_agent' }],
@@ -258,4 +266,46 @@ test("a bot's home is a folder holding a bot.json, whether a terminal is open in
   // a worktree, or a folder without bot.json, is no bot's home
   assert.equal(await orca.isBotHome(ref({ id: 'wt-a', branch: 'feat/a' })), false)
   assert.equal(await orca.isBotHome(ref({ id: 'folder:shared', terminalIds: ['term_shared'] })), false)
+})
+
+const REPOS = [
+  { id: 'p-ssh', gitRemoteIdentity: { canonicalKey: 'github.com/acme/app' } },
+  { id: 'p-gitlab', gitRemoteIdentity: { canonicalKey: 'gitlab.com/acme/app' } },
+  { id: 'p-none', gitRemoteIdentity: null }
+]
+
+test("a project's GitHub repository is read from its remote, and any other remote has none", () => {
+  assert.equal(githubRepoOf(REPOS, 'p-ssh'), 'acme/app')
+  assert.equal(githubRepoOf(REPOS, 'p-gitlab'), null)
+  assert.equal(githubRepoOf(REPOS, 'p-none'), null)
+  assert.equal(githubRepoOf(REPOS, 'p-unknown'), null)
+})
+
+test('a worktree on an SSH host has no folder here: its branch and repository come from Orca', async () => {
+  const orca = orcaWorkspaces(workspaceHost().host, noWait, undefined, async () => REPOS)
+  const remote = ref({ id: 'wt-ssh', branch: 'feat/a', displayName: 'Remote' })
+  assert.equal(await orca.resolveWorkspaceDir(remote), null)
+  assert.deepEqual(await orca.remoteWorktree(remote), { branch: 'feat/a', repo: 'acme/app' })
+  // its path is a folder on the SSH host, even when one on this machine has the same name
+  assert.equal(await orca.isBotHome(remote), false)
+})
+
+test('a worktree on this machine is read from its folder as before, even with a remote one on its branch', async () => {
+  const orca = orcaWorkspaces(workspaceHost().host, noWait, undefined, async () => REPOS)
+  const local = ref({ id: 'wt-a', branch: 'feat/a', displayName: 'Feature' })
+  assert.equal(await orca.resolveWorkspaceDir(local), '/work/a')
+  assert.equal(await orca.remoteWorktree(local), null)
+  // with no id, this machine's worktrees are matched first, by name
+  assert.equal(await orca.resolveWorkspaceDir(ref({ branch: 'feat/a', displayName: 'Other' })), '/work/a2')
+  assert.deepEqual(await orca.remoteWorktree(ref({ branch: 'feat/a', displayName: 'Remote' })), {
+    branch: 'feat/a',
+    repo: 'acme/app'
+  })
+})
+
+test('a remote worktree whose project Orca cannot name still says which branch it has', async () => {
+  const orca = orcaWorkspaces(workspaceHost().host, noWait, undefined, async () => {
+    throw new Error('orca repo list failed')
+  })
+  assert.deepEqual(await orca.remoteWorktree(ref({ id: 'wt-ssh' })), { branch: 'feat/a', repo: null })
 })
