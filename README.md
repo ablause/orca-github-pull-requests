@@ -45,6 +45,7 @@ It sends nothing anywhere but GitHub, through `gh`, and keeps no analytics.
 - Merging goes through `gh` against the repository and never touches your checkout. A merge is refused when commits landed after the panel last loaded.
 - The panel asks GitHub for the pull request's state every 15 seconds while checks run and every 60 seconds otherwise, only while it is visible, and every 15 minutes once the pull request is merged or closed. The full page is fetched again only when that state changed. When GitHub's rate limit is reached, the plugin stops calling it until the limit resets.
 - The timeline shows the last 150 events and the Files tab the first 300 files.
+- A workspace on an SSH host or a paired Orca server shows the pull request of the branch Orca reports for it, looked up with `gh` on this machine in the GitHub repository of the workspace's project, so `gh` needs no sign-in on the remote host. Its folder is not read: a branch that pushes under another name or opens its pull request against a fork's parent finds none, a push shows at the next regular check, and Open file, Delete workspace and the Mentioned and Question tags read from its terminals, which need the folder, do not work there.
 - Check out in Orca works for pull requests from branches of the same repository. A fork's pull request is refused, with the `gh pr checkout` command to use instead.
 - A bare `#12` counts as a reference only inside a Git repository, and a one-digit `#7` only in a question, since "step #1" is prose more often than a reference.
 
