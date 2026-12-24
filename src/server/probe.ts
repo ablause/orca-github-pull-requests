@@ -135,7 +135,11 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
   ])
   const slug = origin ? /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i.exec(origin.trim())?.[1] : undefined
   if (!slug || upstreamRemote) return null
-  const head = merge?.replace(/^refs\/heads\//, '') || branch
+  return branchPullRequest(slug, merge?.replace(/^refs\/heads\//, '') || branch, branch)
+}
+
+/** The PR whose head is `head` in the GitHub repository `slug`, asked of GitHub alone: no checkout is read. */
+export async function branchPullRequest(slug: string, head: string, branch = head): Promise<Found> {
   const [owner, name] = slug.split('/') as [string, string]
   const data = await graphql<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
   const repository = data.repository
@@ -175,6 +179,20 @@ type Entry = {
   checkedAt: number
 }
 
+/** Where a branch's PR is looked up: a folder on this machine, or a repository and branch Orca names. */
+type Source = {
+  key: string
+  branch: string | null
+  pushedOid: string | null
+  /** The branch's PR and its page in one round trip; null when this source cannot ask that way. */
+  find: (branch: string) => Promise<Found | null>
+  /** The PR when `find` could not tell. */
+  locate: () => Promise<Located>
+  /** The repository to list when the branch has no PR. */
+  repo: () => Promise<string | null>
+  seed?: (repo: string) => void
+}
+
 /** The GitHub repository a folder belongs to, even on a branch with no PR, so its list can show. */
 function repoFinder() {
   const repos = new Map<string, Promise<string | null>>()
@@ -210,10 +228,10 @@ export function prober() {
     return value
   }
 
-  /** The PR of the branch checked out in `dir`. */
-  async function workspace(dir: string, force: boolean, maxAgeMs = Number.POSITIVE_INFINITY): Promise<Probe> {
-    const [branch, pushedOid] = await Promise.all([git(dir, 'branch', '--show-current'), git(dir, 'rev-parse', '@{u}')])
-    const previous = entries.get(dir)
+  /** The PR of a branch, asked of GitHub again only when the branch moved, was pushed or its answer went stale. */
+  async function track(source: Source, force: boolean, maxAgeMs: number): Promise<Probe> {
+    const { key, branch, pushedOid } = source
+    const previous = entries.get(key)
     const now = Date.now()
     const moved = !previous || previous.branch !== branch
     const pushed = previous !== undefined && previous.pushedOid !== pushedOid
@@ -227,18 +245,18 @@ export function prober() {
       try {
         // the branch's PR is looked up again only when the branch changed or none was found yet
         const known = !moved && previous?.located.repo ? previous.located : null
-        const found = known || !branch ? null : await findByBranch(dir, branch).catch(() => null)
-        const located = known ?? found?.located ?? (await locate(dir))
+        const found = known || !branch ? null : await source.find(branch)
+        const located = known ?? found?.located ?? (await source.locate())
         let light = found?.light ?? null
         if (light && located.repo) lights.set(`${located.repo}#${located.number}`, light)
         else light = located.repo ? await remember(located.repo, located.number) : null
         page = found?.page ?? null
-        if (found && located.repo === null) repoOf.seed(dir, found.repo)
+        if (found && located.repo === null) source.seed?.(found.repo)
         entry = { branch, pushedOid, located, light, checkedAt: now }
-        entries.set(dir, entry)
+        entries.set(key, entry)
       } catch (error) {
         // a failed check waits out the same interval instead of retrying on every tick
-        if (previous) entries.set(dir, { ...previous, branch, pushedOid, checkedAt: now })
+        if (previous) entries.set(key, { ...previous, branch, pushedOid, checkedAt: now })
         throw error
       }
     }
@@ -246,7 +264,7 @@ export function prober() {
     const nextCheckMs = nextCheck(entry.light, entry.checkedAt, now)
     const { located, light, checkedAt } = entry
     if (located.repo === null) {
-      const repo = await repoOf(dir)
+      const repo = await source.repo()
       return { status: 'none', reason: located.reason, branch: located.branch ?? branch, repo, nextCheckMs, checkedAt }
     }
     if (!light) {
@@ -261,6 +279,42 @@ export function prober() {
       checkedAt,
       ...(page ? { page } : {})
     }
+  }
+
+  /** The PR of the branch checked out in `dir`. */
+  async function workspace(dir: string, force: boolean, maxAgeMs = Number.POSITIVE_INFINITY): Promise<Probe> {
+    const [branch, pushedOid] = await Promise.all([git(dir, 'branch', '--show-current'), git(dir, 'rev-parse', '@{u}')])
+    const source: Source = {
+      key: dir,
+      branch,
+      pushedOid,
+      find: (name) => findByBranch(dir, name).catch(() => null),
+      locate: () => locate(dir),
+      repo: () => repoOf(dir),
+      seed: (repo) => repoOf.seed(dir, repo)
+    }
+    return track(source, force, maxAgeMs)
+  }
+
+  /**
+   * The PR of a branch checked out on another host, an SSH host or a paired server, whose folder
+   * is not on this machine: Orca names the branch and the repository, and GitHub is asked from here.
+   */
+  async function remote(
+    repo: string,
+    branch: string,
+    force: boolean,
+    maxAgeMs = Number.POSITIVE_INFINITY
+  ): Promise<Probe> {
+    const source: Source = {
+      key: `remote:${repo}:${branch}`,
+      branch,
+      pushedOid: null,
+      find: (name) => branchPullRequest(repo, name),
+      locate: async () => ({ repo: null, reason: 'No pull request for this branch.', branch }),
+      repo: async () => repo
+    }
+    return track(source, force, maxAgeMs)
   }
 
   /** A PR picked from a list, polled at the same pace as the workspace's own. */
@@ -298,6 +352,7 @@ export function prober() {
 
   return {
     workspace,
+    remote,
     pullRequest,
     known,
     fingerprintOf: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.fingerprint ?? null,

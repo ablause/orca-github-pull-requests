@@ -60,6 +60,18 @@ const onThisMachine = (row: { hostId: string | null }) => row.hostId === null ||
 
 const shortBranch = (ref: string) => ref.replace(/^refs\/heads\//, '')
 
+/** A project as `orca repo list` gives it: the host methods do not name a project's Git remote. */
+export type RepoRow = { id: string; gitRemoteIdentity?: { canonicalKey?: string } | null }
+
+/** The `owner/repo` of a project whose remote is on GitHub. */
+export function githubRepoOf(repos: RepoRow[], projectId: string): string | null {
+  const key = repos.find((repo) => repo.id === projectId)?.gitRemoteIdentity?.canonicalKey ?? ''
+  return /^github\.com\/([^/]+\/[^/]+)$/i.exec(key)?.[1] ?? null
+}
+
+/** A worktree on another host: the branch it has checked out and the GitHub repository of its project. */
+export type RemoteWorktree = { branch: string; repo: string | null }
+
 /** One spelling per folder: a trailing slash, a symlink such as /tmp or a case difference on macOS do not make two. */
 export async function samePath(path: string): Promise<string> {
   return realpath(path).catch(() => resolve(path))
@@ -81,18 +93,20 @@ const readText = (path: string) => readFile(path, 'utf8')
 export function orcaWorkspaces(
   host: OrcaWorkerApi['host'],
   wait = (ms: number) => new Promise((r) => setTimeout(r, ms)),
-  read = readText
+  read = readText,
+  listRepos = () => orcaJson<{ repos: RepoRow[] }>(['repo', 'list']).then((r) => r.repos)
 ) {
-  const workspaces = cached(10_000, () =>
-    host.call('workspace.list', {}).then((r) => r.workspaces.filter(onThisMachine))
-  )
+  /** Every host's workspaces: only those on this machine have a folder to read. */
+  const everywhere = cached(10_000, () => host.call('workspace.list', {}).then((r) => r.workspaces))
+  const workspaces = (fresh = false) => everywhere(fresh).then((rows) => rows.filter(onThisMachine))
   let refreshedAt = 0
   /** The list read again for a workspace it lacks, unless it was just read. */
-  const workspacesAgain = () => {
-    if (Date.now() - refreshedAt < REFRESH_MIN_MS) return workspaces()
+  const everywhereAgain = () => {
+    if (Date.now() - refreshedAt < REFRESH_MIN_MS) return everywhere()
     refreshedAt = Date.now()
-    return workspaces(true)
+    return everywhere(true)
   }
+  const repos = cached(60_000, listRepos)
   const projects = cached(60_000, () => host.call('project.list', {}).then((r) => r.projects.filter(onThisMachine)))
 
   const worktrees = async (fresh = false): Promise<WorktreeRow[]> =>
@@ -137,16 +151,23 @@ export function orcaWorkspaces(
 
   /**
    * The workspace Orca has focused: by its id, else by one of its terminals, else by its branch
-   * and name. One created since the list was read is not in it yet, so the list is read again.
+   * and name, on this machine first. One created since the list was read is not in it yet, so the
+   * list is read again.
    */
   async function findWorkspace(workspace: WorkspaceRef): Promise<Workspace | undefined> {
     const byId = (rows: Workspace[]) => (workspace.id ? rows.find((row) => row.id === workspace.id) : undefined)
     const found = byId(await workspaces())
     if (found) return found
-    const rows = await workspacesAgain()
+    const rows = await everywhereAgain()
     const again = byId(rows)
     if (again) return again
+    const here = rows.filter(onThisMachine)
+    const elsewhere = rows.filter((row) => !onThisMachine(row))
+    return (await byTraits(workspace, here)) ?? (elsewhere.length > 0 ? byTraits(workspace, elsewhere) : undefined)
+  }
 
+  /** The workspace among `rows` holding one of its terminals, else the one with its branch and name. */
+  async function byTraits(workspace: WorkspaceRef, rows: Workspace[]): Promise<Workspace | undefined> {
     const branch = shortBranch(workspace.branch)
     // a folder has no branch: its terminals are what tell one folder workspace from another
     const candidates = rows.filter((row) =>
@@ -168,8 +189,16 @@ export function orcaWorkspaces(
    */
   async function resolveWorkspaceDir(workspace: WorkspaceRef): Promise<string | null> {
     const row = await findWorkspace(workspace)
-    if (!row || (row.kind === 'folder' && workspace.terminalIds.length === 0)) return null
+    if (!row || !onThisMachine(row) || (row.kind === 'folder' && workspace.terminalIds.length === 0)) return null
     return row.path
+  }
+
+  /** A worktree on an SSH host or a paired server, whose folder is not on this machine; null for any other. */
+  async function remoteWorktree(workspace: WorkspaceRef): Promise<RemoteWorktree | null> {
+    const row = await findWorkspace(workspace)
+    if (!row || onThisMachine(row) || row.kind !== 'worktree' || row.branch === null) return null
+    const repo = row.projectId ? githubRepoOf(await repos().catch(() => []), row.projectId) : null
+    return { branch: shortBranch(row.branch), repo }
   }
 
   /**
@@ -178,7 +207,7 @@ export function orcaWorkspaces(
    */
   async function isBotHome(workspace: WorkspaceRef): Promise<boolean> {
     const row = await findWorkspace(workspace)
-    if (!row || row.kind !== 'folder') return false
+    if (!row || !onThisMachine(row) || row.kind !== 'folder') return false
     return read(join(row.path, 'bot.json')).then(
       () => true,
       () => false
@@ -254,6 +283,7 @@ export function orcaWorkspaces(
     recentWorktrees,
     projects,
     resolveWorkspaceDir,
+    remoteWorktree,
     isBotHome,
     isMainCheckout,
     terminalsIn,
