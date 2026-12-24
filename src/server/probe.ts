@@ -215,7 +215,8 @@ function repoFinder() {
 const nextCheck = (light: Light | null, checkedAt: number, now: number) =>
   Math.max(MERGEABILITY_PENDING_MS, Math.min(PANEL_TICK_MS, intervalFor(light) - (now - checkedAt)))
 
-export function prober() {
+/** `lookup` stands in for GitHub in tests of a remote workspace's probe. */
+export function prober(lookup = branchPullRequest) {
   const entries = new Map<string, Entry>()
   const picked = new Map<string, { light: Light; checkedAt: number }>()
   /** The last state GitHub gave for each PR, whichever probe read it: the full page is reused while it holds. */
@@ -306,12 +307,19 @@ export function prober() {
     force: boolean,
     maxAgeMs = Number.POSITIVE_INFINITY
   ): Promise<Probe> {
+    let lookupError: unknown = null
     const source: Source = {
       key: `remote:${repo}:${branch}`,
       branch,
       pushedOid: null,
-      find: (name) => branchPullRequest(repo, name),
-      locate: async () => ({ repo: null, reason: 'No pull request for this branch.', branch }),
+      // a failed lookup is an answer that waits out the interval, as a local one is; a rate limit stops every call
+      find: (name) =>
+        lookup(repo, name).catch((error: unknown) => {
+          if (error instanceof GhError && /rate limit/i.test(error.message)) throw error
+          lookupError = error
+          return null
+        }),
+      locate: async () => ({ ...failure(lookupError), branch }),
       repo: async () => repo
     }
     return track(source, force, maxAgeMs)

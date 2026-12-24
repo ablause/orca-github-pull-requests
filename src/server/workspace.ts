@@ -156,18 +156,28 @@ export function orcaWorkspaces(
    */
   async function findWorkspace(workspace: WorkspaceRef): Promise<Workspace | undefined> {
     const byId = (rows: Workspace[]) => (workspace.id ? rows.find((row) => row.id === workspace.id) : undefined)
-    const found = byId(await workspaces())
+    const found = byId(await everywhere())
     if (found) return found
     const rows = await everywhereAgain()
     const again = byId(rows)
     if (again) return again
     const here = rows.filter(onThisMachine)
     const elsewhere = rows.filter((row) => !onThisMachine(row))
-    return (await byTraits(workspace, here)) ?? (elsewhere.length > 0 ? byTraits(workspace, elsewhere) : undefined)
+    return (
+      (await byTraits(workspace, here, true)) ??
+      (elsewhere.length > 0 ? byTraits(workspace, elsewhere, false) : undefined)
+    )
   }
 
-  /** The workspace among `rows` holding one of its terminals, else the one with its branch and name. */
-  async function byTraits(workspace: WorkspaceRef, rows: Workspace[]): Promise<Workspace | undefined> {
+  /**
+   * The workspace among `rows` holding one of its terminals, else the one with its branch and name.
+   * On this machine, the only worktree on its branch is taken whatever its name; elsewhere the name must match.
+   */
+  async function byTraits(
+    workspace: WorkspaceRef,
+    rows: Workspace[],
+    onlyOneWins: boolean
+  ): Promise<Workspace | undefined> {
     const branch = shortBranch(workspace.branch)
     // a folder has no branch: its terminals are what tell one folder workspace from another
     const candidates = rows.filter((row) =>
@@ -179,7 +189,7 @@ export function orcaWorkspaces(
     }
     if (!branch) return undefined
     const named = candidates.filter((row) => row.name === workspace.displayName)
-    return named[0] ?? (candidates.length === 1 ? candidates[0] : undefined)
+    return named[0] ?? (onlyOneWins && candidates.length === 1 ? candidates[0] : undefined)
   }
 
   /**
@@ -198,7 +208,8 @@ export function orcaWorkspaces(
     const row = await findWorkspace(workspace)
     if (!row || onThisMachine(row) || row.kind !== 'worktree' || row.branch === null) return null
     const repo = row.projectId ? githubRepoOf(await repos().catch(() => []), row.projectId) : null
-    return { branch: shortBranch(row.branch), repo }
+    // the focused workspace's own branch is newer than a list read up to seconds ago
+    return { branch: shortBranch(workspace.branch) || shortBranch(row.branch), repo }
   }
 
   /**
