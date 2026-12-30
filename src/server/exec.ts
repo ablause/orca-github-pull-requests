@@ -82,7 +82,13 @@ export class CommandError extends Error {
   }
 }
 
-export type RunOptions = { cwd?: string; input?: string; timeoutMs?: number }
+export type RunOptions = {
+  cwd?: string
+  input?: string
+  timeoutMs?: number
+  env?: Record<string, string>
+  encoding?: BufferEncoding
+}
 
 /** Runs a CLI and rejects with the stderr line that says why, so the panel can show it. */
 export function run(command: string, args: string[], options: RunOptions = {}): Promise<string> {
@@ -91,7 +97,13 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
     const child = execFile(
       which(command),
       args,
-      { cwd: options.cwd, timeout, maxBuffer: 32 * 1024 * 1024, env: { ...ENV, PATH } },
+      {
+        cwd: options.cwd,
+        timeout,
+        maxBuffer: 32 * 1024 * 1024,
+        encoding: options.encoding ?? 'utf8',
+        env: { ...ENV, PATH, ...options.env }
+      },
       (error, stdout, stderr) => {
         if (!error) return resolve(stdout)
         const code = (error as NodeJS.ErrnoException).code
@@ -104,6 +116,8 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
         reject(new CommandError(cause, code === 'ENOENT'))
       }
     )
+    // a command that ends without reading its input breaks the pipe: how it ended already says what happened
+    child.stdin?.on('error', () => undefined)
     if (options.input !== undefined) child.stdin?.end(options.input)
   })
 }

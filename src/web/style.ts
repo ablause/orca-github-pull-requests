@@ -147,13 +147,13 @@ h1 { font-size: 13px; font-weight: 600; line-height: 1.45; margin: 0; overflow-w
 
 /* status card: its head is the bar Orca puts over a check group */
 .status { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.status-head { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 8px; min-height: 32px; background: color-mix(in srgb, var(--muted) 55%, transparent); }
-.status-head .summary { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; font-size: 11px; font-weight: 500; }
+.status-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; padding: 4px 4px 4px 8px; min-height: 32px; background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.status-head .summary { display: flex; align-items: center; gap: 6px; flex: 1 1 96px; min-width: 0; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; font-size: 11px; font-weight: 500; }
 .status-head .summary:disabled { cursor: default; }
 .status-body { border-top: 1px solid var(--border); padding: 2px 0; }
 .status-line { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; font-size: 12px; }
 .status-line .icon { margin-top: 2px; }
-.status-line .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.status-line .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
 .status-foot { border-top: 1px solid var(--border); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
 
 /* segmented tabs on a darker track, as Orca's All / Humans / Bots */

@@ -13,7 +13,8 @@ import type {
   PullRequest,
   Reaction,
   Thread,
-  TimelineEntry
+  TimelineEntry,
+  Unpushed
 } from '../../protocol'
 import {
   ago,
@@ -24,7 +25,8 @@ import {
   REACTION_LABEL,
   REVIEW_VERB,
   stateOf,
-  type Tone
+  type Tone,
+  unpushedDetail
 } from '../../ui/format'
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/preact.mjs'
 import { buildFileTree, folderPaths, type TreeNode } from '../../ui/file-tree'
@@ -33,9 +35,12 @@ import { HtmlBody, imageSources } from '../html-body'
 import { Icon, type IconName } from '../icon'
 import {
   act,
+  askConfirm,
   askedKeys,
+  cancelConfirm,
   check,
   editFix,
+  enableAutoMerge,
   findAgent,
   imageData,
   loadedImage,
@@ -46,6 +51,7 @@ import {
   openFix,
   openAgent,
   openInOrca,
+  openSourceControl,
   newMentions,
   openLightbox,
   react,
@@ -87,7 +93,7 @@ const checksText = (failing: number, running: number, passed: number) =>
 const spinIf = (icon: IconName) => (icon === 'loaderCircle' ? ' spin' : '')
 
 /** The one line a reader needs first: what stands between this PR and its merge, worst first. */
-function summaryOf(pr: PullRequest): { tone: Tone; icon: IconName; label: string } {
+function summaryOf(pr: PullRequest, unpushed: Unpushed | null): { tone: Tone; icon: IconName; label: string } {
   const failing = pr.checks.filter((c) => c.status === 'failure').length
   const running = pr.checks.filter((c) => c.status === 'pending' || c.status === 'queued').length
   const unresolved = pr.threads.filter((t) => !t.isResolved).length
@@ -99,6 +105,13 @@ function summaryOf(pr: PullRequest): { tone: Tone; icon: IconName; label: string
   if (failing) return { tone: 'danger', icon: 'circleX', label: `${plural(failing, 'check')} failing` }
   if (pr.reviewDecision === 'CHANGES_REQUESTED')
     return { tone: 'danger', icon: 'circleAlert', label: 'Changes requested' }
+  // before what a push starts again: an update of the branch, the checks, a review
+  if (unpushed)
+    return {
+      tone: 'warning',
+      icon: 'circleAlert',
+      label: unpushed.commits === null && !unpushed.changes ? 'Maybe unpushed' : 'Unpushed work'
+    }
   if (pr.mergeStateStatus === 'BEHIND') return { tone: 'warning', icon: 'circleAlert', label: 'Out of date with base' }
   if (running) return { tone: 'warning', icon: 'loaderCircle', label: `${plural(running, 'check')} running` }
   if (pr.reviewDecision === 'REVIEW_REQUIRED') return { tone: 'warning', icon: 'circleDot', label: 'Review required' }
@@ -113,19 +126,24 @@ function summaryOf(pr: PullRequest): { tone: Tone; icon: IconName; label: string
 function FixWithAgent({
   fixKey,
   target,
-  label = 'Fix with agent'
+  label = 'Fix with agent',
+  children
 }: {
   fixKey: string
   target: FixTarget
   label?: string
+  children?: unknown
 }) {
   const { view, fix, busy } = useAppState()
   if (view.kind !== 'workspace') return null
   const open = fix?.key === fixKey
   return html`<div class="fix">
-    <button class="btn outline sm" onClick=${() => openFix(fixKey, target)}>
-      <${Icon} name="bot" size=${14} />${open ? 'Cancel' : label}
-    </button>
+    <div class="row wrap">
+      <button class="btn outline sm" onClick=${() => openFix(fixKey, target)}>
+        <${Icon} name="bot" size=${14} />${open ? 'Cancel' : label}
+      </button>
+      ${children}
+    </div>
     ${
       open && fix
         ? fix.loading
@@ -200,9 +218,35 @@ function DeleteWorkspace() {
   </button>`
 }
 
+/** The second press of a way to merge, and the way back. */
+function Confirm({
+  label,
+  unpushedLabel,
+  tone,
+  small = false,
+  title,
+  onConfirm
+}: {
+  label: string
+  unpushedLabel: string
+  tone: string
+  small?: boolean
+  title?: string
+  onConfirm: () => void
+}) {
+  const { busy, confirm, unpushed } = useAppState()
+  const reading = confirm?.reading ?? false
+  const size = small ? ' sm' : ''
+  return html`<div class="row">
+    <button class=${`btn ghost${size}`} onClick=${cancelConfirm}>Cancel</button>
+    <button class=${`btn ${tone}${size}`} disabled=${busy !== null || reading} title=${title} onClick=${onConfirm}>
+      ${reading ? html`<${Icon} name="loaderCircle" size=${14} class="spin" />Checking` : unpushed ? unpushedLabel : label}
+    </button>
+  </div>`
+}
+
 function MergeButton({ pr }: { pr: PullRequest }) {
-  const { busy } = useAppState()
-  const [confirming, setConfirming] = useState(false)
+  const { busy, confirm, unpushed } = useAppState()
   const idle = busy === null
   if (pr.state === 'MERGED') return deletable(pr) ? html`<${DeleteWorkspace} />` : null
   if (pr.state === 'CLOSED') {
@@ -217,36 +261,62 @@ function MergeButton({ pr }: { pr: PullRequest }) {
     </button>`
   }
   if (!MERGEABLE.has(pr.mergeStateStatus)) return null
-  if (!confirming) {
-    return html`<button class="btn merge" disabled=${!idle} onClick=${() => setConfirming(true)}>
+  if (confirm?.kind !== 'merge') {
+    return html`<button
+      class=${unpushed ? 'btn outline' : 'btn merge'}
+      disabled=${!idle}
+      onClick=${() => void askConfirm('merge')}
+    >
       <${Icon} name="gitMerge" size=${14} />Merge
     </button>`
   }
-  return html`<div class="row">
-    <button class="btn ghost" onClick=${() => setConfirming(false)}>Cancel</button>
-    <button
-      class="btn merge"
-      disabled=${!idle}
-      title=${METHOD_LABEL[methodOf(pr)]}
-      onClick=${() => {
-        setConfirming(false)
-        void act('Merging', { kind: 'merge', method: methodOf(pr), headOid: pr.headOid, admin: false })
-      }}
-    >
-      Confirm
-    </button>
-  </div>`
+  return html`<${Confirm}
+    label="Confirm"
+    unpushedLabel="Merge anyway"
+    tone="merge"
+    title=${METHOD_LABEL[methodOf(pr)]}
+    onConfirm=${() => {
+      cancelConfirm()
+      void act('Merging', { kind: 'merge', method: methodOf(pr), headOid: pr.headOid, admin: false })
+    }}
+  />`
+}
+
+/** What merging now would leave out, and who can send it: an agent, or the user in Orca's own view. */
+function UnpushedLine({ pr, work }: { pr: PullRequest; work: Unpushed }) {
+  const { busy } = useAppState()
+  return html`<${StatusLine} icon="circleAlert" tone="warning">
+    <span>${unpushedDetail(work)}</span>
+    ${work.agentWorking ? html`<span class="xs muted">An agent is still working in it.</span>` : null}
+    ${
+      // Orca has no way to open a fork's pull request from its number
+      work.elsewhere === null || pr.headRepo?.toLowerCase() !== pr.repo.toLowerCase()
+        ? null
+        : html`<div class="row">
+            <button class="btn outline sm" disabled=${busy !== null} onClick=${() => openInOrca(pr.repo, pr.number)}>
+              Open workspace
+            </button>
+          </div>`
+    }
+    <${FixWithAgent} fixKey="unpushed" target=${{ kind: 'unpushed' }} label="Push with agent">
+      <button class="btn ghost sm" onClick=${openSourceControl}>Source Control</button>
+    <//>
+  <//>`
 }
 
 function StatusCard({ pr }: { pr: PullRequest }) {
-  const { busy } = useAppState()
-  const summary = summaryOf(pr)
+  const { busy, confirm, unpushed } = useAppState()
+  const summary = summaryOf(pr, unpushed)
   const blocked = summary.tone === 'danger' || summary.tone === 'warning'
   const [open, setOpen] = useState(blocked)
   const [, setMethod] = useState(methodOf(pr))
-  const [confirmAdmin, setConfirmAdmin] = useState(false)
   // a blocker that appears opens the details; one that clears folds them again
   useEffect(() => setOpen(blocked), [blocked])
+  // a second press that leaves work out is asked with that work in sight
+  const warns = unpushed !== null && confirm !== null && !confirm.reading
+  useEffect(() => {
+    if (warns) setOpen(true)
+  }, [warns])
   const idle = busy === null
   const key = `${pr.repo}#${pr.number}`
   const failing = pr.checks.filter((c) => c.status === 'failure').length
@@ -273,6 +343,7 @@ function StatusCard({ pr }: { pr: PullRequest }) {
     ${
       open && expandable
         ? html`<div class="status-body">
+            ${unpushed ? html`<${UnpushedLine} pr=${pr} work=${unpushed} />` : null}
             ${
               pr.reviewDecision === 'APPROVED'
                 ? html`<${StatusLine} icon="check" tone="success"
@@ -335,7 +406,8 @@ function StatusCard({ pr }: { pr: PullRequest }) {
             ${
               pr.autoMerge
                 ? html`<${StatusLine} icon="gitMerge" tone="done">
-                    Auto-merge on: ${METHOD_LABEL[pr.autoMerge.method].toLowerCase()} once requirements are met
+                    Auto-merge on: ${METHOD_LABEL[pr.autoMerge.method].toLowerCase()} once requirements are
+                    met${!unpushed ? '' : unpushed.commits === null && !unpushed.changes ? ', maybe without some local commits' : ', without the unpushed work'}
                   <//>`
                 : null
             }
@@ -366,23 +438,33 @@ function StatusCard({ pr }: { pr: PullRequest }) {
                         >
                           Disable auto-merge
                         </button>`
-                      : html`<button
-                          class="btn outline sm"
-                          disabled=${!idle}
-                          onClick=${() => act('Enabling auto-merge', { kind: 'enableAutoMerge', method: methodOf(pr) })}
-                        >
-                          Enable auto-merge
-                        </button>`
+                      : confirm?.kind === 'autoMerge'
+                        ? html`<${Confirm}
+                            label="Enable auto-merge"
+                            unpushedLabel="Enable anyway"
+                            tone="outline"
+                            small
+                            onConfirm=${() => void enableAutoMerge(methodOf(pr))}
+                          />`
+                        : html`<button
+                            class="btn outline sm"
+                            disabled=${!idle}
+                            onClick=${() => void enableAutoMerge(methodOf(pr))}
+                          >
+                            Enable auto-merge
+                          </button>`
                     : null
                 }
                 ${
                   !canMerge && pr.viewerCanMergeAsAdmin && !pr.isDraft
-                    ? confirmAdmin
-                      ? html`<button
-                          class="btn danger sm"
-                          disabled=${!idle}
-                          onClick=${() => {
-                            setConfirmAdmin(false)
+                    ? confirm?.kind === 'bypass'
+                      ? html`<${Confirm}
+                          label="Confirm bypass"
+                          unpushedLabel="Bypass anyway"
+                          tone="danger"
+                          small
+                          onConfirm=${() => {
+                            cancelConfirm()
                             void act('Merging', {
                               kind: 'merge',
                               method: methodOf(pr),
@@ -390,13 +472,11 @@ function StatusCard({ pr }: { pr: PullRequest }) {
                               admin: true
                             })
                           }}
-                        >
-                          Confirm bypass
-                        </button>`
+                        />`
                       : html`<button
                           class="btn ghost sm danger-text"
                           disabled=${!idle}
-                          onClick=${() => setConfirmAdmin(true)}
+                          onClick=${() => void askConfirm('bypass')}
                         >
                           Bypass rules and merge
                         </button>`

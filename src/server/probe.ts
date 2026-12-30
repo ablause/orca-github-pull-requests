@@ -364,6 +364,8 @@ export function prober(lookup = branchPullRequest) {
     pullRequest,
     known,
     fingerprintOf: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.fingerprint ?? null,
+    /** The last commit of a PR's branch, as GitHub last gave it. */
+    headOf: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.headRefOid ?? null,
     isOpen: (repo: string, number: number) => lights.get(`${repo}#${number}`)?.state === 'OPEN'
   }
 }

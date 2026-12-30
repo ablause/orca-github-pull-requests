@@ -97,6 +97,8 @@ export type PullRequest = {
   reactions: Reaction[]
   baseRefName: string
   headRefName: string
+  /** The repository the PR's branch lives in, a fork or its own; null once that one is deleted. */
+  headRepo: string | null
   headOid: string | null
   additions: number
   deletions: number
@@ -212,8 +214,24 @@ export type Action =
   | { kind: 'resolve'; threadId: string; resolved: boolean }
   | { kind: 'react'; subjectId: string; content: string; add: boolean }
 
+/** What a pull request's workspace holds that GitHub does not. */
+export type Unpushed = {
+  /** Null when some were not pushed, but whether the PR already holds what they change could not be told. */
+  commits: number | null
+  /** Files changed, deleted or new since the last commit, ignored ones left out. */
+  changes: number
+  /** An agent is working in that workspace, so more may come. */
+  agentWorking: boolean
+  /** The name of the workspace, when it is not the focused one. */
+  elsewhere: string | null
+}
+
 export type FixTarget =
-  { kind: 'conflicts' } | { kind: 'checks' } | { kind: 'threads' } | { kind: 'thread'; threadId: string }
+  | { kind: 'unpushed' }
+  | { kind: 'conflicts' }
+  | { kind: 'checks' }
+  | { kind: 'threads' }
+  | { kind: 'thread'; threadId: string }
 
 export type InboxItem = {
   kind: 'pr' | 'issue'
@@ -261,6 +279,16 @@ declare module 'orca' {
     'pr.get': { input: PrRef; output: { pr: PullRequest; fingerprint: string | null } }
     /** The worktree's PR as the worker last fetched it, at any age, to draw before the probe answers. */
     'pr.cached': { input: { workspace: WorkspaceRef }; output: { pr: PullRequest; fingerprint: string } | null }
+    /**
+     * The work the PR's workspace has not pushed: the focused one, or for a null `workspace` the
+     * worktree on its branch. Null when there is none, and when git cannot tell.
+     */
+    'pr.unpushed': {
+      input: PrRef & { headRefName: string; workspace: WorkspaceRef | null }
+      output: Unpushed | null
+    }
+    /** Shows Orca's own Source Control view of the focused workspace. */
+    'sourceControl.open': { input: Record<string, never>; output: null }
     /** Loads, in the background, the PR of every worktree on a branch, so switching to one is instant. */
     'pr.prefetch': { input: Record<string, never>; output: { started: boolean } }
     'pr.files': { input: PrRef; output: { files: ChangedFile[]; truncated: boolean } }

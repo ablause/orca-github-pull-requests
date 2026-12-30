@@ -1,4 +1,4 @@
-import type { CheckStatus, InboxItem, LinkedItem, MergeMethod, PullRequest } from '../protocol'
+import type { CheckStatus, InboxItem, LinkedItem, MergeMethod, PullRequest, Unpushed } from '../protocol'
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'done'
 
@@ -34,6 +34,19 @@ export function freshness(at: number, now = Date.now()): string {
 }
 
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
+
+export function unpushedDetail(work: Unpushed): string {
+  const where = work.elsewhere === null ? 'this workspace' : `the workspace ${work.elsewhere}`
+  const parts = [
+    work.commits ? plural(work.commits, 'commit') : '',
+    work.changes ? plural(work.changes, 'uncommitted change') : ''
+  ].filter(Boolean)
+  const sure = parts.length ? `Only in ${where}: ${parts.join(' and ')}` : ''
+  if (work.commits !== null) return sure
+  return sure
+    ? `${sure}. Some of its commits may not be in the pull request`
+    : `Some commits of ${where} may not be in the pull request`
+}
 
 export function stateOf(pr: Pick<PullRequest, 'state' | 'isDraft'>): { label: string; tone: Tone } {
   if (pr.state === 'MERGED') return { label: 'Merged', tone: 'done' }
