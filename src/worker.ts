@@ -3,7 +3,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Probe, ProbeTarget, WorkspaceRef } from './protocol.ts'
 import { runAction } from './server/actions.ts'
-import { fixPrompt } from './server/fix.ts'
+import { fixPrompt, pushPrompt } from './server/fix.ts'
 import { fetchImage } from './server/images.ts'
 import { inbox } from './server/inbox.ts'
 import { fetchIssue, runIssueAction } from './server/issue.ts'
@@ -11,6 +11,7 @@ import { mentionStore, referenceBook } from './server/mentions.ts'
 import { DEFAULT_BRANCHES, prober } from './server/probe.ts'
 import { QUESTION_TOOL, questionStore } from './server/questions.ts'
 import { fileStore } from './server/pull-request.ts'
+import { unpushedWork } from './server/unpushed.ts'
 import { eachLimited, pullRequestCache } from './server/cache.ts'
 import { agents, agentTerminal, chatSessions, openFile, orcaWorkspaces, removeWorktree } from './server/workspace.ts'
 
@@ -173,6 +174,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     const known = dir ? await probe.known(dir) : null
     return known ? pullRequest.peek(known.repo, known.number) : null
   })
+  orca.panels.handle('pr.unpushed', async ({ repo, number, headRefName, workspace }) => {
+    const dir = await (workspace ? repoDir(workspace) : dashboard.worktreeOf(repo, headRefName))
+    // a folder that left the branch, or whose branch the probe never tied to this PR, tells nothing about it
+    const own = dir ? await probe.known(dir) : null
+    if (!dir || own?.number !== number || own.repo.toLowerCase() !== repo.toLowerCase()) return null
+    const page = pullRequest.peek(own.repo, number)?.pr ?? null
+    const work = await unpushedWork(dir, probe.headOf(own.repo, number), page)
+    if (!work) return null
+    const tree = workspace ? undefined : (await workspaces.worktrees()).find((each) => each.path === dir)
+    return { ...work, agentWorking: await workspaces.agentWorking(dir), elsewhere: tree?.displayName ?? null }
+  })
+  orca.panels.handle('sourceControl.open', async () => {
+    // despite its name, this action only ever opens the view
+    await orca.host.call('commands.run', { action: 'sidebar.sourceControl.toggle' })
+    return null
+  })
   orca.panels.handle('pr.prefetch', () => {
     if (Date.now() - prefetchedAt < PREFETCH_EVERY_MS) return { started: false }
     prefetchedAt = Date.now()
@@ -185,7 +202,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     message: await runAction(repo, number, action)
   }))
   orca.panels.handle('pr.fixPrompt', async ({ repo, number, target }) => ({
-    text: await fixPrompt(repo, number, target)
+    text:
+      target.kind === 'unpushed'
+        ? pushPrompt((await pullRequest(repo, number)).pr)
+        : await fixPrompt(repo, number, target)
   }))
   orca.panels.handle('pr.image', ({ url }) => fetchImage(url))
   orca.panels.handle('file.open', async ({ workspace, path, line }) => {

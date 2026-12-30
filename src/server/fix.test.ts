@@ -7,7 +7,7 @@ import { assert, test } from 'orca/testing'
 const bin = await mkdtemp(join(tmpdir(), 'fake-gh-'))
 await writeFile(join(bin, 'gh'), `#!/bin/sh\n[ "$1" = api ] && cat '${bin}/api' || cat '${bin}/log'\n`, { mode: 0o755 })
 process.env.PATH = [bin, process.env.PATH].join(delimiter)
-const { fixPrompt } = await import('./fix.ts')
+const { fixPrompt, pushPrompt } = await import('./fix.ts')
 
 async function answer(pullRequest: { checks?: unknown[]; threads?: unknown[] }, log: string[] = []) {
   const commit = { statusCheckRollup: { contexts: { nodes: pullRequest.checks ?? [] } } }
@@ -51,4 +51,18 @@ test('a failing log says when it is cut and how to read all of it', async () => 
   assert.match(await prompt(['x'.repeat(6_001)]), notice)
   const whole = await prompt(lines.slice(1))
   assert.ok(whole.includes('line 2\n') && !whole.includes('Only the end'))
+})
+
+test("a push goes to the repository the branch lives in, never to a fork's namesake in the base", () => {
+  const pr = { repo: 'acme/app', number: 7, title: 'x', headRefName: 'main' }
+  assert.match(pushPrompt({ ...pr, headRepo: 'octocat/app' }), /repository: octocat\/app\nbranch: 'main'/)
+  assert.match(pushPrompt({ ...pr, headRepo: null }), /repository: the one the branch comes from/)
+})
+
+test('the title and the branch to push to sit in one block, whatever characters they hold', () => {
+  const headRefName = "feat/what's-new"
+  const text = pushPrompt({ repo: 'acme/app', number: 7, title: 'Run ``` this', headRefName, headRepo: 'octocat/app' })
+  const quoted = "'feat/what'\\''s-new'"
+  // the fence is longer than the backticks of the title, so it closes after the branch
+  assert.ok(text.includes(`\`\`\`\`\ntitle: Run \`\`\` this\nrepository: octocat/app\nbranch: ${quoted}\n\`\`\`\``))
 })

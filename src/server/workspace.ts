@@ -262,6 +262,15 @@ export function orcaWorkspaces(
     return lists.flat()
   }
 
+  /** Whether an agent is at work in a folder's workspace; a host that cannot say counts as no. */
+  async function agentWorking(dir: string): Promise<boolean> {
+    const here = (await workspaces().catch(() => [])).filter((row) => row.path === dir)
+    const lists = await Promise.all(
+      here.map(({ id }) => host.call('agents.list', { workspaceId: id }).catch(() => ({ agents: [] })))
+    )
+    return lists.some(({ agents }) => agents.some((agent) => agent.state === 'working'))
+  }
+
   /** Shows a terminal's workspace and its tab in Orca, as clicking it does; a newer focus request can win. */
   async function showTerminal(handle: string, retries = 0): Promise<{ opened: boolean }> {
     for (let attempt = 0; ; attempt++) {
@@ -298,6 +307,7 @@ export function orcaWorkspaces(
     isBotHome,
     isMainCheckout,
     terminalsIn,
+    agentWorking,
     showTerminal,
     revealWorktree,
     screenOf

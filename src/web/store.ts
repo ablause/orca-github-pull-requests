@@ -10,10 +10,12 @@ import type {
   IssueAction,
   ListKind,
   Mention,
+  MergeMethod,
   Probe,
   PullRequest,
   PullState,
   RepoPulls,
+  Unpushed,
   WorkspaceRef
 } from '../protocol'
 import { errorText, type Tone } from '../ui/format'
@@ -76,6 +78,10 @@ export type State = {
   questions: AgentQuestion[]
   /** The agent working on a pull request, by `owner/repo#N`: a terminal of the worktree on its branch. */
   agent: { key: string; terminalId: string; asking: boolean } | null
+  /** What the workspace of the PR on screen has not pushed; null when nothing, or when nothing is certain. */
+  unpushed: Unpushed | null
+  /** The way to merge pressed once, waiting for its second press; `reading` while the workspace is read again. */
+  confirm: { kind: 'merge' | 'autoMerge' | 'bypass'; reading: boolean } | null
   /** The images of the page in reading order, and the one shown full size. */
   lightbox: { urls: string[]; index: number } | null
 }
@@ -107,6 +113,8 @@ let state: State = {
   mentionsReadAt: 0,
   questions: [],
   agent: null,
+  unpushed: null,
+  confirm: null,
   lightbox: null
 }
 
@@ -174,10 +182,13 @@ function resetPullRequest(): void {
     fix: null,
     notice: null,
     tab: 'conversation',
+    unpushed: null,
+    confirm: null,
     lightbox: null
   })
   loadedFingerprint = null
   loadedKey = null
+  dropUnpushedRead()
 }
 
 let inFlight = 0
@@ -193,6 +204,14 @@ async function refreshingWhile<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Draws a page. The workspace can move to another PR's branch: nothing asked about the last one then goes on. */
+function drawPage(page: PullRequest): void {
+  if (loadedKey === keyOf(page)) return setState({ pr: page, loadError: null })
+  setState({ pr: page, loadError: null, files: null, patches: {}, unpushed: null, confirm: null })
+  loadedKey = keyOf(page)
+  dropUnpushedRead()
+}
+
 /** Shows the PR's page; answers the fingerprint of the state it shows, null when none is shown. */
 async function load(repo: string, number: number): Promise<string | null> {
   try {
@@ -202,8 +221,7 @@ async function load(repo: string, number: number): Promise<string | null> {
     // the user moved to another PR while this one loaded
     if (displayedKey() !== keyOf(next)) return null
     const samePr = loadedKey === keyOf(next)
-    setState({ pr: next, loadError: null, ...(samePr ? {} : { files: null, patches: {} }) })
-    loadedKey = keyOf(next)
+    drawPage(next)
     if (samePr && state.files) void loadFiles(true)
     return fingerprint
   } catch (error) {
@@ -225,7 +243,101 @@ async function refreshDisplayed(probe: Probe, force: boolean): Promise<void> {
  * fingerprint did. Returns how long to wait before asking again.
  */
 export async function check(force: boolean, maxAgeMs: number | null = null): Promise<number> {
-  return force ? refreshingWhile(() => probeShown(true)) : probeShown(false, maxAgeMs)
+  const next = await (force ? refreshingWhile(() => probeShown(true)) : probeShown(false, maxAgeMs))
+  void readUnpushed(force)
+  return next
+}
+
+/** A repository git takes long to read is read less often: at most a tenth of the time goes to it. */
+const UNPUSHED_REST = 9
+let unpushedReads = 0
+let unpushedRestsUntil = 0
+let unpushedRead: Promise<void> = Promise.resolve()
+/** The newest read failed: that nothing is known to be left out does not mean nothing is. */
+let unpushedUnread = false
+
+/** Forgets the read on its way, which was about another page. */
+function dropUnpushedRead(): void {
+  unpushedReads++
+  unpushedRestsUntil = 0
+  unpushedRead = Promise.resolve()
+  unpushedUnread = false
+}
+
+/**
+ * Reads what the PR's workspace has not pushed, beside the page rather than before it: git can be
+ * slow. Settles once `unpushed` holds the newest answer, even one a later read brings.
+ */
+export function readUnpushed(force = false): Promise<void> {
+  const { pr, view } = state
+  // off screen, the last answer stays for the way back, which reads again
+  if (view.kind === 'list' || view.kind === 'issue') return unpushedRead
+  if (pr?.state !== 'OPEN') {
+    dropUnpushedRead()
+    if (state.unpushed) setState({ unpushed: null })
+    return unpushedRead
+  }
+  if (force || Date.now() >= unpushedRestsUntil) unpushedRead = askUnpushed(pr)
+  return unpushedRead
+}
+
+async function askUnpushed(pr: PullRequest): Promise<void> {
+  const mine = ++unpushedReads
+  const startedAt = Date.now()
+  unpushedRestsUntil = Number.POSITIVE_INFINITY
+  let unpushed: Unpushed | null = null
+  let unread = false
+  try {
+    unpushed = await request('pr.unpushed', {
+      repo: pr.repo,
+      number: pr.number,
+      headRefName: pr.headRefName,
+      workspace: state.view.kind === 'workspace' ? state.workspace : null
+    })
+  } catch {
+    // what cannot be read is not claimed
+    unread = true
+  }
+  if (mine !== unpushedReads) return unpushedRead
+  unpushedRestsUntil = Date.now() + (Date.now() - startedAt) * UNPUSHED_REST
+  unpushedUnread = unread
+  setState({ unpushed })
+}
+
+export const cancelConfirm = (): void => setState({ confirm: null })
+
+/** The first press of a way to merge: an agent may have committed since the last read, so the second waits for a new one. */
+export async function askConfirm(kind: 'merge' | 'autoMerge' | 'bypass'): Promise<boolean> {
+  const mine = { kind, reading: true }
+  setState({ confirm: mine })
+  await readUnpushed(true)
+  // cancelled, or pressed again, meanwhile
+  if (state.confirm !== mine) return false
+  setState({
+    confirm: { kind, reading: false },
+    ...(unpushedUnread
+      ? { notice: { tone: 'warning', text: 'The workspace could not be read: it may hold work not pushed.' } }
+      : {})
+  })
+  return true
+}
+
+/** Auto-merge takes a second press only when it would leave work out, or could without the panel knowing. */
+export async function enableAutoMerge(method: MergeMethod): Promise<void> {
+  if (state.confirm?.kind !== 'autoMerge') {
+    if (!(await askConfirm('autoMerge')) || state.unpushed || unpushedUnread) return
+  }
+  cancelConfirm()
+  await act('Enabling auto-merge', { kind: 'enableAutoMerge', method })
+}
+
+/** Shows Orca's Source Control, where the user commits and pushes by hand. */
+export async function openSourceControl(): Promise<void> {
+  try {
+    await request('sourceControl.open', {})
+  } catch (error) {
+    setState({ notice: { tone: 'danger', text: errorText(error) } })
+  }
 }
 
 /** Issues carry no fingerprint to compare: the open one is fetched again at this pace. */
@@ -274,9 +386,7 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
     else {
       // the page that came with the probe draws now, with nothing left to fetch
       if (answer.page) {
-        const samePr = loadedKey === keyOf(answer)
-        setState({ pr: answer.page, loadError: null, ...(samePr ? {} : { files: null, patches: {} }) })
-        loadedKey = keyOf(answer)
+        drawPage(answer.page)
         loadedFingerprint = answer.fingerprint
       }
       await refreshDisplayed(answer, force)
@@ -332,6 +442,7 @@ export function setWorkspace(next: WorkspaceRef | null): boolean {
       setState({ pr: visit.pr, checkedAt: visit.checkedAt })
       loadedKey = keyOf(visit.pr)
       loadedFingerprint = visit.probe.fingerprint
+      void readUnpushed()
     } else if (next) void drawCached(next)
   }
   return moved
@@ -350,6 +461,7 @@ async function drawCached(workspace: WorkspaceRef): Promise<void> {
     setState({ pr: cached.pr })
     loadedKey = keyOf(cached.pr)
     loadedFingerprint = cached.fingerprint
+    void readUnpushed()
   } catch {
     // a hint: without it the probe draws the page as before
   }
@@ -357,7 +469,7 @@ async function drawCached(workspace: WorkspaceRef): Promise<void> {
 
 /** The repository's list, of pull requests or issues: a back button leads to the kind it came from. */
 export function showList(kind: ListKind = state.listKind): void {
-  setState({ view: { kind: 'list' }, listKind: kind, mentionsReadAt: Date.now() })
+  setState({ view: { kind: 'list' }, confirm: null, listKind: kind, mentionsReadAt: Date.now() })
   void loadList()
 }
 
@@ -366,6 +478,7 @@ export function showIssue(repo: string, number: number): void {
   const same = state.issue && keyOf(state.issue) === keyOf({ repo, number })
   setState({
     view: { kind: 'issue', repo, number },
+    confirm: null,
     notice: null,
     loadError: null,
     ...(same ? {} : { issue: null, checkedAt: null })
@@ -380,6 +493,7 @@ export function showPullRequest(repo: string, number: number): void {
     own && keyOf(own) === keyOf({ repo, number }) ? { kind: 'workspace' } : { kind: 'pr', repo, number }
   if (loadedKey !== keyOf({ repo, number })) resetPullRequest()
   setState({ view })
+  void readUnpushed(true)
   void check(true)
 }
 
@@ -387,6 +501,7 @@ export function showWorkspace(): void {
   const own = workspacePullRequest()
   if (!own || loadedKey !== keyOf(own)) resetPullRequest()
   setState({ view: { kind: 'workspace' } })
+  void readUnpushed(true)
   void check(true)
 }
 

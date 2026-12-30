@@ -13,8 +13,21 @@ let answer: (name: string) => Promise<unknown> = offline
     }
   }
 }
-const { askedKeys, check, getState, isRemoving, openLightbox, removeWorkspace, sameWorkspace, setState, setWorkspace } =
-  await import('./store')
+const {
+  askConfirm,
+  cancelConfirm,
+  enableAutoMerge,
+  askedKeys,
+  check,
+  getState,
+  isRemoving,
+  openLightbox,
+  readUnpushed,
+  removeWorkspace,
+  sameWorkspace,
+  setState,
+  setWorkspace
+} = await import('./store')
 
 const main = (...terminalIds: string[]): WorkspaceRef => ({
   id: null,
@@ -137,4 +150,187 @@ test('a picked PR whose cached page predates its probe is fetched again', async 
 test('a picked PR whose cached page is current is fetched once', async () => {
   assert.equal(await pick('same', 'same'), 1)
   assert.equal(getState().pr?.title, 'same')
+})
+
+const openPr = (number: number, state = 'OPEN') =>
+  ({ repo: 'acme/app', number, headRefName: 'feat', state }) as PullRequest
+const work = { commits: 2, changes: 0, agentWorking: false, elsewhere: null }
+
+test('unpushed work follows the PR on screen: a late answer never lands on another workspace', async () => {
+  setWorkspace(main('term_h'))
+  setState({ pr: openPr(1) })
+  let release = (_: unknown): void => undefined
+  answer = (name) => (name === 'pr.unpushed' ? new Promise((resolve) => (release = resolve)) : offline())
+  const late = readUnpushed()
+  setWorkspace(main('term_i'))
+  setState({ pr: openPr(2) })
+  release(work)
+  await late
+  assert.equal(getState().unpushed, null)
+  // and the next one is read at once
+  answer = () => Promise.resolve(work)
+  await readUnpushed()
+  assert.deepEqual(getState().unpushed, work)
+  answer = offline
+})
+
+test('unpushed work is no longer claimed once it cannot be read, nor once the PR is merged', async () => {
+  setWorkspace(main('term_j'))
+  setState({ pr: openPr(1), unpushed: work })
+  await readUnpushed(true)
+  assert.equal(getState().unpushed, null)
+  setState({ pr: openPr(1, 'MERGED'), unpushed: work })
+  sent.length = 0
+  await readUnpushed(true)
+  assert.equal(getState().unpushed, null)
+  assert.equal(sent.length, 0)
+})
+
+test('a PR from the list is asked about without the focused workspace, which is not its own', async () => {
+  setWorkspace(main('term_k'))
+  setState({ view: { kind: 'pr', repo: 'acme/app', number: 3 }, pr: openPr(3) })
+  sent.length = 0
+  await readUnpushed(true)
+  assert.equal((sent[0]?.input as { workspace: unknown }).workspace, null)
+})
+
+/** Answers each read of the workspace when told to, in any order; every other request is kept in `sent`. */
+function heldReads() {
+  const held: ((value: unknown) => void)[] = []
+  answer = (name) =>
+    name === 'pr.unpushed'
+      ? new Promise((resolve) => held.push(resolve))
+      : name === 'pr.action'
+        ? Promise.resolve({ message: '' })
+        : offline()
+  sent.length = 0
+  return held
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve))
+const actions = () => sent.filter((call) => call.name === 'pr.action')
+
+test('Merge, Cancel, Merge: the first read ending neither arms the second press nor loses the answer', async () => {
+  setWorkspace(main('term_l'))
+  setState({ pr: openPr(1) })
+  const held = heldReads()
+  void askConfirm('merge')
+  cancelConfirm()
+  const second = askConfirm('merge')
+  held[0]!(null)
+  await settle()
+  assert.deepEqual(getState().confirm, { kind: 'merge', reading: true })
+  held[1]!(work)
+  assert.equal(await second, true)
+  assert.deepEqual(getState().confirm, { kind: 'merge', reading: false })
+  assert.deepEqual(getState().unpushed, work)
+  answer = offline
+})
+
+test('a second press waits for the newest read, even one something else asked for', async () => {
+  setWorkspace(main('term_m'))
+  setState({ pr: openPr(1) })
+  const held = heldReads()
+  const asked = askConfirm('bypass')
+  const newer = readUnpushed(true)
+  held[0]!(null)
+  await settle()
+  assert.equal(getState().confirm?.reading, true)
+  held[1]!(work)
+  await Promise.all([asked, newer])
+  assert.equal(getState().confirm?.reading, false)
+  assert.deepEqual(getState().unpushed, work)
+  answer = offline
+})
+
+test('auto-merge reads the workspace again, and asks a second press only when work would be left out', async () => {
+  setWorkspace(main('term_n'))
+  setState({ pr: openPr(1), unpushed: null })
+  let held = heldReads()
+  let pressed = enableAutoMerge('SQUASH')
+  assert.equal(actions().length, 0)
+  held[0]!(work)
+  await pressed
+  assert.equal(actions().length, 0)
+  assert.deepEqual(getState().confirm, { kind: 'autoMerge', reading: false })
+  // Cancel disarms it: the next press reads and asks again
+  cancelConfirm()
+  pressed = enableAutoMerge('SQUASH')
+  held[1]!(work)
+  await pressed
+  assert.equal(actions().length, 0)
+  void enableAutoMerge('SQUASH')
+  await settle()
+  assert.equal(actions().length, 1)
+  assert.equal(getState().confirm, null)
+
+  setWorkspace(main('term_o'))
+  setState({ pr: openPr(1), busy: null })
+  held = heldReads()
+  pressed = enableAutoMerge('SQUASH')
+  held[0]!(null)
+  await settle()
+  assert.equal(actions().length, 1)
+  answer = offline
+})
+
+test('auto-merge asks a second press when the workspace could not be read, and says why', async () => {
+  setWorkspace(main('term_r'))
+  setState({ pr: openPr(1), busy: null, notice: null })
+  heldReads()
+  const act = answer
+  answer = (name) => (name === 'pr.unpushed' ? offline() : act(name))
+  await enableAutoMerge('SQUASH')
+  assert.equal(actions().length, 0)
+  assert.match(getState().notice?.text ?? '', /could not be read/)
+  await enableAutoMerge('SQUASH')
+  assert.equal(actions().length, 1)
+  answer = offline
+})
+
+test("a press on one PR never acts on the next one the workspace's branch brings", async () => {
+  const found = (number: number) => ({
+    status: 'found',
+    repo: 'acme/app',
+    number,
+    page: openPr(number),
+    fingerprint: `f${number}`,
+    nextCheckMs: 5_000,
+    checkedAt: 0
+  })
+  let shown = 1
+  const held: ((value: unknown) => void)[] = []
+  answer = (name) =>
+    name === 'pr.probe'
+      ? Promise.resolve(found(shown))
+      : name === 'pr.unpushed'
+        ? new Promise((resolve) => held.push(resolve))
+        : offline()
+  setWorkspace(main('term_s'))
+  await check(false)
+  assert.equal(getState().pr?.number, 1)
+  setState({ busy: null })
+  sent.length = 0
+  const pressed = enableAutoMerge('SQUASH')
+  shown = 2
+  await check(false)
+  assert.equal(getState().pr?.number, 2)
+  held.forEach((release) => release(null))
+  await pressed
+  assert.equal(getState().confirm, null)
+  assert.equal(actions().length, 0)
+  answer = offline
+})
+
+test('auto-merge cancelled while the workspace is read, or left for another PR, never goes on', async () => {
+  for (const leave of [cancelConfirm, () => setWorkspace(main('term_q'))]) {
+    setWorkspace(main('term_p'))
+    setState({ pr: openPr(1), busy: null })
+    const held = heldReads()
+    const pressed = enableAutoMerge('SQUASH')
+    leave()
+    held[0]!(null)
+    await pressed
+    assert.equal(actions().length, 0)
+  }
+  answer = offline
 })

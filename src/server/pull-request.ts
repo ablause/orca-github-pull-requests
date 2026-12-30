@@ -299,6 +299,7 @@ export function mapPullRequest(repository: Raw): PullRequest {
     reactions: reactionsOf(pr.reactionGroups),
     baseRefName: pr.baseRefName,
     headRefName: pr.headRefName,
+    headRepo: pr.headRepository?.nameWithOwner ?? null,
     headOid: lastCommit?.oid ?? null,
     additions: pr.additions,
     deletions: pr.deletions,
