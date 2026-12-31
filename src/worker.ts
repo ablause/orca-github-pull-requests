@@ -11,6 +11,7 @@ import { mentionStore, referenceBook } from './server/mentions.ts'
 import { DEFAULT_BRANCHES, prober } from './server/probe.ts'
 import { QUESTION_TOOL, questionStore } from './server/questions.ts'
 import { fileStore } from './server/pull-request.ts'
+import { stackMerger } from './server/stack.ts'
 import { unpushedWork } from './server/unpushed.ts'
 import { eachLimited, pullRequestCache } from './server/cache.ts'
 import { agents, agentTerminal, chatSessions, openFile, orcaWorkspaces, removeWorktree } from './server/workspace.ts'
@@ -47,6 +48,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const { resolveWorkspaceDir } = workspaces
   const probe = prober()
   const files = fileStore()
+  const stacks = stackMerger()
   const dashboard = inbox(workspaces)
   const pullRequest = pullRequestCache(probe.fingerprintOf)
   const book = referenceBook()
@@ -174,9 +176,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const known = dir ? await probe.known(dir) : null
     return known ? pullRequest.peek(known.repo, known.number) : null
   })
-  orca.panels.handle('pr.unpushed', async ({ repo, number, headRefName, workspace }) => {
+  orca.panels.handle('pr.unpushed', async ({ repo, number, headRefName, workspace, lookUp }) => {
     const dir = await (workspace ? repoDir(workspace) : dashboard.worktreeOf(repo, headRefName))
     // a folder that left the branch, or whose branch the probe never tied to this PR, tells nothing about it
+    if (dir && lookUp && !(await probe.known(dir))) await probeWorkspace(dir, false)
     const own = dir ? await probe.known(dir) : null
     if (!dir || own?.number !== number || own.repo.toLowerCase() !== repo.toLowerCase()) return null
     const page = pullRequest.peek(own.repo, number)?.pr ?? null
@@ -201,6 +204,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('pr.action', async ({ repo, number, action }) => ({
     message: await runAction(repo, number, action)
   }))
+  orca.panels.handle('stack.merge', ({ repo, number, ...merge }) => stacks.start(repo, number, merge))
+  orca.panels.handle('stack.outcome', ({ repo, number, uuid }) => stacks.follow(repo, number, uuid))
   orca.panels.handle('pr.fixPrompt', async ({ repo, number, target }) => ({
     text:
       target.kind === 'unpushed'

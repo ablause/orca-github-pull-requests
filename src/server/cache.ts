@@ -17,8 +17,10 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
   const inflight = new Map<string, Promise<Page>>()
 
   function remember(key: string, fingerprint: string | null, data: PullRequest): void {
+    // a stack not compared in full is asked again, not kept for as long as GitHub has nothing new
+    const unsure = data.stack?.entries.some((entry) => entry.needsRebase === null)
     pages.delete(key)
-    pages.set(key, { fingerprint, at: Date.now(), data })
+    pages.set(key, { fingerprint: unsure ? null : fingerprint, at: Date.now(), data })
     if (pages.size > SIZE) pages.delete(pages.keys().next().value!)
   }
 

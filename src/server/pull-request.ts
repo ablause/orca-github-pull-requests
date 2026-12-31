@@ -13,6 +13,7 @@ import type {
 } from '../protocol.ts'
 import { gh, GhError, graphql } from './gh.ts'
 import { PULL_REQUEST_QUERY } from './query.ts'
+import { outdatedIn, stackOf } from './stack.ts'
 
 // GraphQL payloads are mapped field by field below
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -256,7 +257,7 @@ export function linkedOf(raw: Raw, kind: LinkedItem['kind']): LinkedItem {
 
 const METHODS: MergeMethod[] = ['MERGE', 'SQUASH', 'REBASE']
 
-export function mapPullRequest(repository: Raw): PullRequest {
+export function mapPullRequest(repository: Raw, outdated: ReadonlySet<number> | null = new Set()): PullRequest {
   const pr = repository.pullRequest
   const threadsByReview = new Map<string, Thread[]>()
   // a header page from the first paint has neither, and says so with `partial`
@@ -322,6 +323,7 @@ export function mapPullRequest(repository: Raw): PullRequest {
     mergeMethods,
     defaultMergeMethod,
     autoMergeAllowed: repository.autoMergeAllowed,
+    stack: stackOf(pr, outdated),
     closingIssues: ((pr.closingIssuesReferences?.nodes ?? []) as Raw[]).map((raw) => linkedOf(raw, 'issue')),
     timeline: timelineOf(timelineNodes, threadsByReview),
     partial: !pr.timelineItems,
@@ -334,7 +336,8 @@ export async function fetchPullRequest(repo: string, number: number): Promise<{ 
   const [owner, name] = repo.split('/') as [string, string]
   const data = await graphql<{ repository: Raw }>(PULL_REQUEST_QUERY, { owner, name, number })
   if (!data.repository?.pullRequest) throw new GhError(`Pull request #${number} not found in ${repo}`)
-  return { page: mapPullRequest(data.repository), raw: data.repository.pullRequest }
+  const raw = data.repository.pullRequest
+  return { page: mapPullRequest(data.repository, await outdatedIn(repo, raw.stack)), raw }
 }
 
 const MAX_FILES = 300

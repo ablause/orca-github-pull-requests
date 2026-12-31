@@ -150,6 +150,18 @@ h1 { font-size: 13px; font-weight: 600; line-height: 1.45; margin: 0; overflow-w
 .status-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; padding: 4px 4px 4px 8px; min-height: 32px; background: color-mix(in srgb, var(--muted) 55%, transparent); }
 .status-head .summary { display: flex; align-items: center; gap: 6px; flex: 1 1 96px; min-width: 0; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; font-size: 11px; font-weight: 500; }
 .status-head .summary:disabled { cursor: default; }
+/* the stack stays in sight when the details are folded: it says what a merge takes along */
+.pr-stack { border-top: 1px solid var(--border); padding: 4px 6px; }
+.pr-stack-head { display: flex; align-items: center; min-height: 22px; padding: 0 4px; font-size: 11px; color: var(--muted-fg); }
+.pr-stack-head strong { color: var(--fg); font-weight: 600; }
+.pr-stack .list-row { min-height: 26px; padding: 2px 4px; gap: 6px; }
+.pr-stack .list-row.current { cursor: default; }
+.pr-stack .list-row.taken .primary { white-space: normal; overflow-wrap: anywhere; }
+.pr-stack .side { font-size: 10px; }
+.pr-stack .side.tone-success { color: var(--success-text); }
+.pr-stack .side.tone-warning { color: var(--asked); }
+.pr-stack .side.tone-danger { color: var(--destructive); }
+.pr-stack .side.tone-done { color: var(--merged); }
 .status-body { border-top: 1px solid var(--border); padding: 2px 0; }
 .status-line { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; font-size: 12px; }
 .status-line .icon { margin-top: 2px; }

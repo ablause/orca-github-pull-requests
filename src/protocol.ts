@@ -83,6 +83,45 @@ export type Mention = LinkedItem & { seenAt: number }
 /** A question an agent is waiting on, with the pull requests and issues its wording names. */
 export type AgentQuestion = { terminalId: string; askedAt: number; text: string; items: LinkedItem[] }
 
+/** A pull request of a stack, as much of it as says whether it can merge. */
+export type StackEntry = {
+  number: number
+  title: string
+  state: 'OPEN' | 'CLOSED' | 'MERGED'
+  isDraft: boolean
+  headOid: string
+  headRefName: string
+  mergeable: string
+  mergeStateStatus: string
+  reviewDecision: string | null
+  checks: 'success' | 'failure' | 'pending' | 'none'
+  /** Its branch lacks commits of the pull request below: GitHub refuses the merge until the stack is rebased. Null when it could not be told. */
+  needsRebase: boolean | null
+}
+
+/** Pull requests that build on each other. Merging one merges those below it; those above stay open. */
+export type Stack = {
+  /** `entries` holds the first 50 at most. */
+  size: number
+  /** The branch the whole stack merges into. */
+  baseRefName: string
+  /** The bottom one, closest to the base, first. */
+  entries: StackEntry[]
+  /** The auto-merge that covers this pull request, enabled on it or on one above, `number`. */
+  autoMerge: { method: MergeMethod; by: string | null; number: number } | null
+  viewerCanEnableAutoMerge: boolean
+}
+
+/** What the user confirms when merging a stacked pull request: checked against GitHub before anything is merged. */
+export type StackPlan = { baseRefName: string; pulls: { number: number; headOid: string }[] }
+
+/** GitHub accepts the merge of a stack before doing it: `uuid` asks how it ended. */
+export type MergeOutcome =
+  | { status: 'merged' }
+  | { status: 'enqueued' }
+  | { status: 'pending'; uuid: string }
+  | { status: 'failed'; reason: string }
+
 export type PullRequest = {
   id: string
   repo: string
@@ -119,6 +158,8 @@ export type PullRequest = {
   mergeMethods: MergeMethod[]
   defaultMergeMethod: MergeMethod
   autoMergeAllowed: boolean
+  /** The stack it is part of; null when it stands alone. */
+  stack: Stack | null
   /** The issues this PR closes when it merges. */
   closingIssues: LinkedItem[]
   timeline: TimelineEntry[]
@@ -201,8 +242,9 @@ export type ChangedFile = {
 
 export type Action =
   | { kind: 'merge'; method: MergeMethod; headOid: string | null; admin: boolean }
-  | { kind: 'enableAutoMerge'; method: MergeMethod }
-  | { kind: 'disableAutoMerge' }
+  | { kind: 'enableAutoMerge'; method: MergeMethod; plan: StackPlan | null }
+  /** `stackedId`: the node id of a stacked pull request, whose auto-merge covers its stack. */
+  | { kind: 'disableAutoMerge'; stackedId: string | null }
   | { kind: 'ready' }
   | { kind: 'draft' }
   | { kind: 'close' }
@@ -281,10 +323,11 @@ declare module 'orca' {
     'pr.cached': { input: { workspace: WorkspaceRef }; output: { pr: PullRequest; fingerprint: string } | null }
     /**
      * The work the PR's workspace has not pushed: the focused one, or for a null `workspace` the
-     * worktree on its branch. Null when there is none, and when git cannot tell.
+     * worktree on its branch. Null when there is none, and when git cannot tell. `lookUp` asks
+     * GitHub for the PR of a branch the panel never showed, as one below in a stack can be.
      */
     'pr.unpushed': {
-      input: PrRef & { headRefName: string; workspace: WorkspaceRef | null }
+      input: PrRef & { headRefName: string; workspace: WorkspaceRef | null; lookUp: boolean }
       output: Unpushed | null
     }
     /** Shows Orca's own Source Control view of the focused workspace. */
@@ -294,6 +337,13 @@ declare module 'orca' {
     'pr.files': { input: PrRef; output: { files: ChangedFile[]; truncated: boolean } }
     'pr.patch': { input: PrRef & { filename: string }; output: { patch: string | null } }
     'pr.action': { input: PrRef & { action: Action }; output: { message: string } }
+    /** Asks GitHub to merge a stacked PR and those below it, once they still are what the user confirmed. */
+    'stack.merge': {
+      input: PrRef & { method: MergeMethod; admin: boolean; plan: StackPlan }
+      output: MergeOutcome
+    }
+    /** How that merge ended, waiting for its end a while; still pending, the panel asks again. */
+    'stack.outcome': { input: PrRef & { uuid: string }; output: MergeOutcome }
     /** Drafts the message "Fix with agent" sends, with the failing logs or the review comments it needs. */
     'pr.fixPrompt': { input: PrRef & { target: FixTarget }; output: { text: string } }
     /** One image of a description or comment, as a data URL: the panel itself has no network. */

@@ -11,6 +11,7 @@ import type {
   ListKind,
   Mention,
   MergeMethod,
+  MergeOutcome,
   Probe,
   PullRequest,
   PullState,
@@ -18,6 +19,7 @@ import type {
   Unpushed,
   WorkspaceRef
 } from '../protocol'
+import { mergeableNow, mergedTogether, numbersOf, planOf } from '../stack'
 import { errorText, type Tone } from '../ui/format'
 import { useEffect, useReducer } from '../vendor/preact.mjs'
 
@@ -80,6 +82,8 @@ export type State = {
   agent: { key: string; terminalId: string; asking: boolean } | null
   /** What the workspace of the PR on screen has not pushed; null when nothing, or when nothing is certain. */
   unpushed: Unpushed | null
+  /** The same for the pull requests a stacked merge brings along, by number. */
+  unpushedBelow: { number: number; work: Unpushed }[]
   /** The way to merge pressed once, waiting for its second press; `reading` while the workspace is read again. */
   confirm: { kind: 'merge' | 'autoMerge' | 'bypass'; reading: boolean } | null
   /** The images of the page in reading order, and the one shown full size. */
@@ -114,6 +118,7 @@ let state: State = {
   questions: [],
   agent: null,
   unpushed: null,
+  unpushedBelow: [],
   confirm: null,
   lightbox: null
 }
@@ -183,6 +188,7 @@ function resetPullRequest(): void {
     notice: null,
     tab: 'conversation',
     unpushed: null,
+    unpushedBelow: [],
     confirm: null,
     lightbox: null
   })
@@ -204,10 +210,26 @@ async function refreshingWhile<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** What a second press merges in a stack: a page that changes it takes the first press back. */
+const confirmable = (pr: PullRequest | null) =>
+  pr?.stack ? JSON.stringify([planOf(pr.stack, pr.number), mergeableNow(pr)]) : null
+
 /** Draws a page. The workspace can move to another PR's branch: nothing asked about the last one then goes on. */
 function drawPage(page: PullRequest): void {
-  if (loadedKey === keyOf(page)) return setState({ pr: page, loadError: null })
-  setState({ pr: page, loadError: null, files: null, patches: {}, unpushed: null, confirm: null })
+  if (loadedKey === keyOf(page)) {
+    const stale = state.confirm !== null && confirmable(state.pr) !== confirmable(page)
+    return setState({
+      pr: page,
+      loadError: null,
+      ...(stale
+        ? {
+            confirm: null,
+            notice: { tone: 'warning', text: 'The state of the stack changed: check it again before merging.' }
+          }
+        : {})
+    })
+  }
+  setState({ pr: page, loadError: null, files: null, patches: {}, unpushed: null, unpushedBelow: [], confirm: null })
   loadedKey = keyOf(page)
   dropUnpushedRead()
 }
@@ -274,34 +296,47 @@ export function readUnpushed(force = false): Promise<void> {
   if (view.kind === 'list' || view.kind === 'issue') return unpushedRead
   if (pr?.state !== 'OPEN') {
     dropUnpushedRead()
-    if (state.unpushed) setState({ unpushed: null })
+    if (leavesWorkOut()) setState({ unpushed: null, unpushedBelow: [] })
     return unpushedRead
   }
   if (force || Date.now() >= unpushedRestsUntil) unpushedRead = askUnpushed(pr)
   return unpushedRead
 }
 
+/** Merging what is on screen would leave work out, here or below in the stack. */
+export const leavesWorkOut = (): boolean => state.unpushed !== null || state.unpushedBelow.length > 0
+
 async function askUnpushed(pr: PullRequest): Promise<void> {
   const mine = ++unpushedReads
   const startedAt = Date.now()
   unpushedRestsUntil = Number.POSITIVE_INFINITY
-  let unpushed: Unpushed | null = null
-  let unread = false
-  try {
-    unpushed = await request('pr.unpushed', {
+  const below = pr.stack ? mergedTogether(pr.stack, pr.number).filter((entry) => entry.number !== pr.number) : []
+  const workspace = state.view.kind === 'workspace' ? state.workspace : null
+  const ask = (each: { number: number; headRefName: string }, workspace: WorkspaceRef | null, lookUp: boolean) =>
+    request('pr.unpushed', {
       repo: pr.repo,
-      number: pr.number,
-      headRefName: pr.headRefName,
-      workspace: state.view.kind === 'workspace' ? state.workspace : null
+      number: each.number,
+      headRefName: each.headRefName,
+      workspace,
+      lookUp
     })
-  } catch {
-    // what cannot be read is not claimed
-    unread = true
-  }
+  const [own, ...others] = await Promise.allSettled([
+    ask(pr, workspace, false),
+    ...below.map((entry) => ask(entry, null, true))
+  ])
+  // what cannot be read is not claimed
+  const workOf = (answer?: PromiseSettledResult<Unpushed | null>) =>
+    answer?.status === 'fulfilled' ? answer.value : null
+  const unpushed = workOf(own)
+  const unpushedBelow = below.flatMap(({ number }, at) => {
+    const work = workOf(others[at])
+    return work ? [{ number, work }] : []
+  })
+  const unread = [own, ...others].some((answer) => answer?.status === 'rejected')
   if (mine !== unpushedReads) return unpushedRead
   unpushedRestsUntil = Date.now() + (Date.now() - startedAt) * UNPUSHED_REST
   unpushedUnread = unread
-  setState({ unpushed })
+  setState({ unpushed, unpushedBelow })
 }
 
 export const cancelConfirm = (): void => setState({ confirm: null })
@@ -322,13 +357,19 @@ export async function askConfirm(kind: 'merge' | 'autoMerge' | 'bypass'): Promis
   return true
 }
 
-/** Auto-merge takes a second press only when it would leave work out, or could without the panel knowing. */
+/**
+ * Auto-merge takes a second press only when it would leave work out, or could without the panel
+ * knowing, or when it merges other pull requests of the stack too.
+ */
 export async function enableAutoMerge(method: MergeMethod): Promise<void> {
   if (state.confirm?.kind !== 'autoMerge') {
-    if (!(await askConfirm('autoMerge')) || state.unpushed || unpushedUnread) return
+    if (!(await askConfirm('autoMerge')) || leavesWorkOut() || unpushedUnread) return
+    if (state.pr?.stack && mergedTogether(state.pr.stack, state.pr.number).length > 1) return
   }
   cancelConfirm()
-  await act('Enabling auto-merge', { kind: 'enableAutoMerge', method })
+  const pr = state.pr
+  const plan = pr?.stack ? planOf(pr.stack, pr.number) : null
+  await act('Enabling auto-merge', { kind: 'enableAutoMerge', method, plan })
 }
 
 /** Shows Orca's Source Control, where the user commits and pushes by hand. */
@@ -517,10 +558,55 @@ export async function act(label: string, action: Action): Promise<boolean> {
     return true
   } catch (error) {
     setState({ notice: { tone: 'danger', text: errorText(error) } })
+    // the stack on screen may be what was out of date
+    if (pr.stack) await check(true)
     return false
   } finally {
     setState({ busy: null })
   }
+}
+
+/** A merge GitHub has not ended by then is left to it: the page shows it once it is done. */
+const FOLLOW_MS = 2 * 60_000
+
+/** Asks how an accepted merge ended until it is final, `pending` when GitHub takes too long. */
+async function followMerge(pr: { repo: string; number: number }, first: MergeOutcome): Promise<MergeOutcome> {
+  const until = Date.now() + FOLLOW_MS
+  let outcome = first
+  while (outcome.status === 'pending' && Date.now() < until) {
+    const { uuid } = outcome
+    outcome = await request('stack.outcome', { repo: pr.repo, number: pr.number, uuid }, { timeoutMs: 90_000 })
+  }
+  return outcome
+}
+
+/** Merges a stacked pull request with those below it, and says it is merged only once GitHub did it. */
+export async function mergeStacked(pr: PullRequest, method: MergeMethod, admin: boolean): Promise<void> {
+  if (!pr.stack || state.busy) return
+  const plan = planOf(pr.stack, pr.number)
+  const names = numbersOf(plan.pulls)
+  setState({ busy: `Merging ${names}`, notice: null })
+  // the focus may have moved to another repository's pull request meanwhile
+  const say = (tone: Tone, text: string) =>
+    setState({ notice: { tone, text: displayedKey() === keyOf(pr) ? text : `${pr.repo}: ${text}` } })
+  let accepted = false
+  try {
+    const input = { repo: pr.repo, number: pr.number, method, admin, plan }
+    const first = await request('stack.merge', input, { timeoutMs: 90_000 })
+    accepted = first.status !== 'failed'
+    const outcome = await followMerge(pr, first)
+    if (outcome.status === 'merged') say('success', `Merged ${names} into ${plan.baseRefName}`)
+    else if (outcome.status === 'enqueued') say('success', `${names} added to the merge queue`)
+    else if (outcome.status === 'pending')
+      say('warning', `GitHub is still merging ${names}: refresh to see how it ends.`)
+    else say('danger', `GitHub did not merge ${names}: ${outcome.reason}`)
+  } catch (error) {
+    if (accepted) say('warning', `Could not read how the merge of ${names} ended: ${errorText(error)}`)
+    else say('danger', errorText(error))
+  }
+  // a refusal shows on the page too, which was out of date
+  await check(true)
+  setState({ busy: null })
 }
 
 export async function openInOrca(repo: string, number: number): Promise<void> {

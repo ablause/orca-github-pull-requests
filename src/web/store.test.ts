@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { PullRequest, WorkspaceRef } from '../protocol'
+import { stackedPr, stackEntry } from '../test/fixtures'
 
 // store.ts reads the frame's global `orca` when it loads
 const sent: { name: string; input: unknown }[] = []
@@ -17,6 +18,7 @@ const {
   askConfirm,
   cancelConfirm,
   enableAutoMerge,
+  mergeStacked,
   askedKeys,
   check,
   getState,
@@ -332,5 +334,98 @@ test('auto-merge cancelled while the workspace is read, or left for another PR, 
     await pressed
     assert.equal(actions().length, 0)
   }
+  answer = offline
+})
+
+const pair = () => [stackEntry(1), stackEntry(2), stackEntry(3)]
+
+test('a stacked merge says merged only once GitHub did it, and gives its reason when it did not', async () => {
+  setWorkspace(main('term_t'))
+  const outcomes = [{ status: 'pending', uuid: 'u1' }, { status: 'merged' }]
+  const run = async () => {
+    const view = { kind: 'pr' as const, repo: 'acme/app', number: 2 }
+    setState({ view, pr: stackedPr(2, pair()), busy: null, notice: null })
+    sent.length = 0
+    await mergeStacked(getState().pr!, 'SQUASH', false)
+    return getState().notice
+  }
+  answer = (name) => {
+    if (!name.startsWith('stack.')) return offline()
+    assert.equal(getState().notice, null)
+    assert.equal(getState().busy, 'Merging #1 and #2')
+    return Promise.resolve(name === 'stack.merge' ? { status: 'pending', uuid: 'u1' } : outcomes.shift())
+  }
+  assert.deepEqual(await run(), { tone: 'success', text: 'Merged #1 and #2 into main' })
+  assert.equal(sent.filter((call) => call.name === 'stack.outcome').length, 2)
+  assert.equal(getState().busy, null)
+
+  outcomes.push({ status: 'failed', reason: 'Required status check is failing.' } as never)
+  const failed = await run()
+  assert.equal(failed?.tone, 'danger')
+  assert.match(failed?.text ?? '', /did not merge #1 and #2: Required status check is failing/)
+
+  // accepted, then out of reach: neither merged nor refused is claimed
+  answer = (name) => (name === 'stack.merge' ? Promise.resolve({ status: 'pending', uuid: 'u1' }) : offline())
+  assert.equal((await run())?.tone, 'warning')
+  answer = offline
+})
+
+test('a page that changes what the second press merges takes the first press back', async () => {
+  const show = (pr: PullRequest) => {
+    answer = (name) =>
+      name === 'pr.get'
+        ? Promise.resolve({ pr, fingerprint: 'f' })
+        : name === 'pr.probe'
+          ? Promise.resolve({ status: 'found', ...pr, fingerprint: 'f', nextCheckMs: 5_000, checkedAt: 0 })
+          : name === 'pr.unpushed'
+            ? Promise.resolve(null)
+            : offline()
+    return check(true)
+  }
+  setWorkspace(main('term_u'))
+  await show(stackedPr(2, pair()))
+  await askConfirm('merge')
+  await show(stackedPr(2, pair(), { title: 'same stack' }))
+  assert.equal(getState().confirm?.kind, 'merge')
+  await show(stackedPr(2, [stackEntry(1, { headOid: 'late' }), stackEntry(2)]))
+  assert.equal(getState().confirm, null)
+  assert.match(getState().notice?.text ?? '', /stack changed/)
+  answer = offline
+})
+
+test('auto-merge on a stack shows what it merges before a second press sends exactly that', async () => {
+  setWorkspace(main('term_v'))
+  setState({ pr: stackedPr(2, pair()), busy: null })
+  answer = (name) => (name === 'pr.unpushed' ? Promise.resolve(null) : offline())
+  sent.length = 0
+  await enableAutoMerge('SQUASH')
+  assert.equal(actions().length, 0)
+  await enableAutoMerge('SQUASH')
+  const { action } = actions()[0]!.input as { action: { plan: { pulls: { number: number }[] } } }
+  assert.deepEqual(
+    action.plan.pulls.map(({ number }) => number),
+    [1, 2]
+  )
+  answer = offline
+})
+
+test('work not pushed below in the stack is looked for and warned about, never the work above', async () => {
+  setWorkspace(main('term_w'))
+  setState({ pr: stackedPr(2, [stackEntry(9, { state: 'MERGED' }), ...pair()]) })
+  sent.length = 0
+  answer = () => Promise.resolve((sent.at(-1)!.input as { number: number }).number === 1 ? work : null)
+  await readUnpushed(true)
+  assert.deepEqual(
+    sent.map(({ input }) => {
+      const { number, workspace } = input as { number: number; workspace: unknown }
+      return [number, workspace !== null]
+    }),
+    [
+      [2, true],
+      [1, false]
+    ]
+  )
+  assert.equal(getState().unpushed, null)
+  assert.deepEqual(getState().unpushedBelow, [{ number: 1, work }])
   answer = offline
 })
