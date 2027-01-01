@@ -31,6 +31,12 @@ test('the confirmation keeps the problem of each one it merges in sight', () => 
   assert.equal(standingOf(stack!, stack!.entries[0]!).tone, 'danger')
 })
 
+test('a closed pull request the merge leaves out still reads as closed', () => {
+  const { stack } = stackedPr(1, [stackEntry(1), stackEntry(2, { state: 'CLOSED' }), stackEntry(3)])
+  const shown = stack!.entries.map((entry) => confirmedAs(stack!, entry, 1).map(({ label }) => label))
+  assert.deepEqual(shown, [['Will merge'], ['Closed'], ['Stays open']])
+})
+
 test('a stack GitHub did not describe is said, never passed off as a pull request alone', () => {
   const pr = stackedPr(2, [stackEntry(1), stackEntry(2)], { stack: null, stackUnread: 'stacked' })
   assert.equal(summaryOf(pr, null, []).label, 'Stack not read')

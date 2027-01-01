@@ -19,8 +19,10 @@ const labelOf = ({ entry, concern }: { entry: StackEntry; concern: Block }) => `
 
 /** What the merge of `number` does to one row, and the problem it goes ahead with. */
 export function confirmedAs(stack: Stack, entry: StackEntry, number: number): Block[] {
-  if (!mergedTogether(stack, number).includes(entry)) return [{ tone: 'neutral', label: 'Stays open' }]
   const problem = blockOf(entry) ?? concernOf(entry)
+  if (!mergedTogether(stack, number).includes(entry)) {
+    return [entry.state === 'CLOSED' && problem ? problem : { tone: 'neutral', label: 'Stays open' }]
+  }
   return [{ tone: 'success', label: 'Will merge' }, ...(problem ? [problem] : [])]
 }
 
