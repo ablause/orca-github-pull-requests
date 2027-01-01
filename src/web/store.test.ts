@@ -23,6 +23,7 @@ const {
   check,
   getState,
   isRemoving,
+  loadFiles,
   openLightbox,
   readUnpushed,
   removeWorkspace,
@@ -585,5 +586,49 @@ test('a problem that appears below takes the first press back', async () => {
   pr = stackedPr(2, [stackEntry(1, { mergeStateStatus: 'UNSTABLE', checks: 'failure' }), stackEntry(2)])
   await check(true)
   assert.equal(getState().confirm, null)
+  answer = offline
+})
+
+test('asking again for a stack does not fetch the changed files again, Refresh does', async () => {
+  let fingerprint = 'f'
+  let lost = false
+  let pr = stackedPr(2, pair(), { stack: null, stackUnread: 'stacked' })
+  answer = (name) =>
+    name === 'pr.get' && !lost
+      ? Promise.resolve({ pr, fingerprint })
+      : name === 'pr.probe'
+        ? Promise.resolve({
+            status: 'found',
+            repo: 'acme/app',
+            number: 2,
+            fingerprint,
+            nextCheckMs: 5_000,
+            checkedAt: 0
+          })
+        : name === 'pr.files'
+          ? Promise.resolve({ files: [], truncated: false })
+          : offline()
+  setWorkspace(main('term_files'))
+  setState({ view: { kind: 'pr', repo: 'acme/app', number: 2 } })
+  await check(false)
+  await loadFiles()
+  const fetched = async (force: boolean) => {
+    sent.length = 0
+    await check(force)
+    return sent.filter((call) => call.name === 'pr.files').length
+  }
+  assert.equal(await fetched(false), 0)
+  assert.equal(await fetched(true), 1)
+  // a page that lagged behind its probe brings the new commit later
+  pr = { ...pr, headOid: 'pushed' }
+  assert.equal(await fetched(false), 1)
+  assert.equal(await fetched(false), 0)
+  // a change whose page was lost still brings its files with the next page
+  fingerprint = 'g'
+  lost = true
+  assert.equal(await fetched(false), 0)
+  lost = false
+  assert.equal(await fetched(false), 1)
+  assert.equal(await fetched(false), 0)
   answer = offline
 })
