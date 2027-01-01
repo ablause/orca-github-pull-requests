@@ -1,6 +1,14 @@
 import { CommandError, run, type RunOptions } from './exec.ts'
 
-export class GhError extends Error {}
+export class GhError extends Error {
+  constructor(
+    message: string,
+    /** GitHub's own answer, when `gh api` failed on one. */
+    readonly body = ''
+  ) {
+    super(message)
+  }
+}
 
 const SIGNED_OUT = /gh auth login|GH_TOKEN/
 
@@ -21,7 +29,7 @@ async function exec(args: string[], options: RunOptions): Promise<string> {
   try {
     return await run('gh', args, options)
   } catch (error) {
-    throw new GhError(ghFailure(error))
+    throw new GhError(ghFailure(error), error instanceof CommandError ? error.stdout : '')
   }
 }
 

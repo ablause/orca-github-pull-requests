@@ -1,8 +1,9 @@
 import type { Probe, PullRequest } from '../protocol.ts'
 import { git } from './exec.ts'
-import { gh, GhError, graphql } from './gh.ts'
-import { mapPullRequest } from './pull-request.ts'
-import { branchQuery } from './query.ts'
+import { gh, GhError } from './gh.ts'
+import { pageOf } from './pull-request.ts'
+import { branchQuery, STACK_FIELDS } from './query.ts'
+import { withStack } from './stack.ts'
 
 /**
  * GitHub computes the rollup's state differently when `contexts` is selected (a cancelled run can
@@ -14,6 +15,7 @@ query ($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       updatedAt state isDraft headRefOid mergeable mergeStateStatus reviewDecision
       commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) { totalCount } } } } }
+      ${STACK_FIELDS}
     }
   }
 }`
@@ -25,6 +27,10 @@ type Light = {
   mergeable: string
   mergeStateStatus: string
   rollup: string | null
+  /** GitHub never computes the mergeability above a conflict: it is not waited for. */
+  aboveConflict: boolean
+  /** The other pull requests of its stack that are still open: what they become shows on this one's page. */
+  stacked: { computing: boolean; rollup: string | null }[]
   fingerprint: string
 }
 
@@ -43,12 +49,18 @@ const CLOSED_MS = 15 * 60_000
 /** How long the last answer stays good, by the state it described. */
 function intervalFor(light: Light | null): number {
   if (!light) return NO_PR_MS
-  const checksRunning = light.rollup === 'PENDING' || light.rollup === 'EXPECTED'
-  if (light.state === 'MERGED') return checksRunning ? IDLE_MS : Number.POSITIVE_INFINITY
+  const running = (rollup: string | null) => rollup === 'PENDING' || rollup === 'EXPECTED'
+  const checksRunning = running(light.rollup) || light.stacked.some((each) => running(each.rollup))
+  if (light.state === 'MERGED') return checksRunning || light.stacked.length ? IDLE_MS : Number.POSITIVE_INFINITY
   if (light.state === 'CLOSED') return CLOSED_MS
-  if (light.mergeable === 'UNKNOWN' && !['CLEAN', 'BEHIND', 'BLOCKED'].includes(light.mergeStateStatus)) {
+  if (
+    !light.aboveConflict &&
+    light.mergeable === 'UNKNOWN' &&
+    !['CLEAN', 'BEHIND', 'BLOCKED'].includes(light.mergeStateStatus)
+  ) {
     return MERGEABILITY_PENDING_MS
   }
+  if (light.stacked.some((each) => each.computing)) return PANEL_TICK_MS
   return checksRunning ? CHECKS_RUNNING_MS : IDLE_MS
 }
 
@@ -111,13 +123,32 @@ export function lightFrom(raw: Raw): Light {
     reviewDecision: raw.reviewDecision
   }
   // a header page also has `commits { totalCount }`, which carries no rollup: its alias comes first
-  const rollup = (raw.lastCommit ?? raw.commits)?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null
-  return { ...fields, rollup, fingerprint: JSON.stringify({ ...fields, rollup }) }
+  const rollupOf = (commits: Raw) => commits?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null
+  const rollup = rollupOf(raw.lastCommit ?? raw.commits)
+  let conflict = false
+  let aboveConflict = false
+  const stacked: Light['stacked'] = []
+  // the bottom one first
+  for (const { pullRequest: each } of (raw.stack?.entries.nodes ?? []) as Raw[]) {
+    if (each.headRefOid === raw.headRefOid) aboveConflict = conflict
+    if (each.state !== 'OPEN') continue
+    conflict ||= each.mergeable === 'CONFLICTING'
+    if (each.headRefOid === raw.headRefOid) continue
+    stacked.push({ computing: !conflict && each.mergeStateStatus === 'UNKNOWN', rollup: rollupOf(each.commits) })
+  }
+  const stack = raw.stack && [raw.stack, raw.stackAutoMerge, raw.viewerCanEnableStackAutoMerge]
+  return {
+    ...fields,
+    rollup,
+    aboveConflict,
+    stacked,
+    fingerprint: JSON.stringify({ ...fields, rollup, ...(stack ? { stack } : {}) })
+  }
 }
 
 async function readLight(repo: string, number: number): Promise<Light> {
   const [owner, name] = repo.split('/') as [string, string]
-  const data = await graphql<{ repository: { pullRequest: Raw } }>(PROBE_QUERY, { owner, name, number })
+  const data = await withStack<{ repository: { pullRequest: Raw } }>(PROBE_QUERY, { owner, name, number })
   return lightFrom(data.repository.pullRequest)
 }
 
@@ -141,7 +172,7 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
 /** The PR whose head is `head` in the GitHub repository `slug`, asked of GitHub alone: no checkout is read. */
 export async function branchPullRequest(slug: string, head: string, branch = head): Promise<Found> {
   const [owner, name] = slug.split('/') as [string, string]
-  const data = await graphql<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
+  const data = await withStack<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
   const repository = data.repository
   const repo: string = repository.nameWithOwner
   const sameRepo = (node: Raw) => node.headRepository?.nameWithOwner?.toLowerCase() === repo.toLowerCase()
@@ -156,7 +187,7 @@ export async function branchPullRequest(slug: string, head: string, branch = hea
       located: { repo, number: open.number },
       repo,
       light: lightFrom(newest),
-      page: mapPullRequest({ ...repository, pullRequest: newest })
+      page: await pageOf({ ...repository, pullRequest: newest })
     }
   }
   const onDefaultBranch = repository.defaultBranchRef?.name === head

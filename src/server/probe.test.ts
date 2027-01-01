@@ -81,3 +81,35 @@ test('a remote lookup GitHub refuses says why and waits out the interval instead
   await probe.remote('acme/gone', 'feat/x', false)
   assert.equal(asked.length, 1)
 })
+
+test('what changes in the rest of a stack changes the fingerprint, alike for a header page and the probe', () => {
+  const stackWith = (mergeStateStatus: string) => ({
+    stack: { size: 2, entries: { nodes: [{ pullRequest: { state: 'OPEN', headRefOid: 'below', mergeStateStatus } }] } },
+    stackAutoMerge: null,
+    viewerCanEnableStackAutoMerge: true
+  })
+  const probe = (mergeStateStatus: string) =>
+    lightFrom({ ...state, ...stackWith(mergeStateStatus), commits: lastCommit }).fingerprint
+  const header = lightFrom({ ...state, ...stackWith('CLEAN'), commits: { totalCount: 2 }, lastCommit })
+  assert.equal(header.fingerprint, probe('CLEAN'))
+  assert.notEqual(probe('CLEAN'), probe('BLOCKED'))
+})
+
+test('mergeability is waited for only where GitHub computes it: never above a conflict', () => {
+  const entry = (headRefOid: string, mergeable: string) => ({
+    pullRequest: {
+      state: 'OPEN',
+      headRefOid,
+      mergeable,
+      mergeStateStatus: mergeable === 'UNKNOWN' ? 'UNKNOWN' : 'DIRTY'
+    }
+  })
+  const read = (headRefOid: string, ...nodes: object[]) =>
+    lightFrom({ ...state, headRefOid, stack: { entries: { nodes } }, commits: lastCommit })
+  const stack = [entry('a', 'UNKNOWN'), entry('b', 'CONFLICTING'), entry('c', 'UNKNOWN')]
+  const waits = (oid: string) => read(oid, ...stack).stacked.map(({ computing }) => computing)
+  assert.deepEqual(waits('b'), [true, false])
+  assert.equal(read('b', ...stack).aboveConflict, false)
+  assert.equal(read('c', ...stack).aboveConflict, true)
+  assert.equal(read('a', ...stack).aboveConflict, false)
+})

@@ -76,7 +76,9 @@ export function stderrReason(stderr: string): string | null {
 export class CommandError extends Error {
   constructor(
     message: string,
-    readonly missing = false
+    readonly missing = false,
+    /** What it printed before failing: `gh api` prints GitHub's answer there. */
+    readonly stdout = ''
   ) {
     super(message)
   }
@@ -113,7 +115,7 @@ export function run(command: string, args: string[], options: RunOptions = {}): 
             : error.killed
               ? `${command} timed out after ${timeout} ms`
               : (stderrReason(stderr) ?? error.message)
-        reject(new CommandError(cause, code === 'ENOENT'))
+        reject(new CommandError(cause, code === 'ENOENT', stdout))
       }
     )
     // a command that ends without reading its input breaks the pipe: how it ended already says what happened

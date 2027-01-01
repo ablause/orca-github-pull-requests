@@ -16,6 +16,19 @@ const REPOSITORY_FIELDS = `nameWithOwner
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed
     viewerDefaultMergeMethod`
 
+/**
+ * The stack of a PR, read alike by the header and the light probe so both fingerprint it the same.
+ * The rollup selects `contexts` as they do, without which its state can differ.
+ */
+export const STACK_FIELDS = `stack { size baseRefName entries(first: 50) { nodes { pullRequest {
+        number title state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
+        commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) {
+          totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+        } } } } }
+      } } } }
+      stackAutoMerge: autoMergeRequest(includeStack: true) { mergeMethod enabledBy { login } pullRequest { number } }
+      viewerCanEnableStackAutoMerge: viewerCanEnableAutoMerge(includeStack: true)`
+
 /** What the header and the status card draw, small enough to answer in one quick round trip. */
 const HEADER_FIELDS = `id number title url state isDraft createdAt updatedAt headRefOid
       ${ACTOR}
@@ -27,6 +40,7 @@ const HEADER_FIELDS = `id number title url state isDraft createdAt updatedAt hea
       mergeable mergeStateStatus reviewDecision
       viewerCanUpdate viewerCanMergeAsAdmin
       autoMergeRequest { mergeMethod enabledBy { login } }
+      ${STACK_FIELDS}
       mergedAt mergedBy { login }
       labels(first: 20) { nodes { name color } }
       assignees(first: 10) { nodes { login } }

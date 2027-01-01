@@ -11,8 +11,9 @@ import type {
   Thread,
   TimelineEntry
 } from '../protocol.ts'
-import { gh, GhError, graphql } from './gh.ts'
+import { gh, GhError } from './gh.ts'
 import { PULL_REQUEST_QUERY } from './query.ts'
+import { outdatedIn, stackMembership, stackOf, withStack } from './stack.ts'
 
 // GraphQL payloads are mapped field by field below
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -256,7 +257,11 @@ export function linkedOf(raw: Raw, kind: LinkedItem['kind']): LinkedItem {
 
 const METHODS: MergeMethod[] = ['MERGE', 'SQUASH', 'REBASE']
 
-export function mapPullRequest(repository: Raw): PullRequest {
+export function mapPullRequest(
+  repository: Raw,
+  outdated: ReadonlySet<number> | null = new Set(),
+  stackUnread: PullRequest['stackUnread'] = null
+): PullRequest {
   const pr = repository.pullRequest
   const threadsByReview = new Map<string, Thread[]>()
   // a header page from the first paint has neither, and says so with `partial`
@@ -322,6 +327,8 @@ export function mapPullRequest(repository: Raw): PullRequest {
     mergeMethods,
     defaultMergeMethod,
     autoMergeAllowed: repository.autoMergeAllowed,
+    stack: stackOf(pr, outdated),
+    stackUnread,
     closingIssues: ((pr.closingIssuesReferences?.nodes ?? []) as Raw[]).map((raw) => linkedOf(raw, 'issue')),
     timeline: timelineOf(timelineNodes, threadsByReview),
     partial: !pr.timelineItems,
@@ -329,12 +336,22 @@ export function mapPullRequest(repository: Raw): PullRequest {
   }
 }
 
+/** A page, with what GitHub's answer alone does not tell about its stack. */
+export async function pageOf(repository: Raw): Promise<PullRequest> {
+  const { nameWithOwner: repo, pullRequest: raw } = repository
+  const [outdated, unread] = await Promise.all([
+    outdatedIn(repo, raw.stack),
+    raw.stack === undefined ? stackMembership(repo, raw.number) : null
+  ])
+  return mapPullRequest(repository, outdated, unread)
+}
+
 /** The full page, with GitHub's raw PR so its state can be fingerprinted like the probe's. */
 export async function fetchPullRequest(repo: string, number: number): Promise<{ page: PullRequest; raw: Raw }> {
   const [owner, name] = repo.split('/') as [string, string]
-  const data = await graphql<{ repository: Raw }>(PULL_REQUEST_QUERY, { owner, name, number })
+  const data = await withStack<{ repository: Raw }>(PULL_REQUEST_QUERY, { owner, name, number })
   if (!data.repository?.pullRequest) throw new GhError(`Pull request #${number} not found in ${repo}`)
-  return { page: mapPullRequest(data.repository), raw: data.repository.pullRequest }
+  return { page: await pageOf(data.repository), raw: data.repository.pullRequest }
 }
 
 const MAX_FILES = 300

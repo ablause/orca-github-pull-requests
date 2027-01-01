@@ -41,7 +41,8 @@ test('nothing is claimed about a workspace on another host, nor about a branch n
       repo: 'acme/app',
       number: 1,
       headRefName: 'feat',
-      workspace: id ? { id, branch: 'feat', displayName: 'feat', terminalIds: [] } : null
+      workspace: id ? { id, branch: 'feat', displayName: 'feat', terminalIds: [] } : null,
+      lookUp: false
     })
   assert.equal(await ask('wt-ssh'), null)
   assert.equal(await ask('wt-here'), null)
