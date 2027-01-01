@@ -154,6 +154,107 @@ test('a picked PR whose cached page is current is fetched once', async () => {
   assert.equal(getState().pr?.title, 'same')
 })
 
+/**
+ * An ordinary PR of the workspace whose page GitHub gives late, or not at all, checked every 5 seconds.
+ * The worker keeps its probe's answer until told to forget it or asked for a fresh one.
+ */
+function latePage(branch: string) {
+  const github = { probe: 'off', page: 'off', lost: false }
+  let cached: string | null = null
+  const probed = () => {
+    if (cached === null || (sent.at(-1)!.input as { maxAgeMs?: number }).maxAgeMs === 0) cached = github.probe
+    return cached
+  }
+  answer = (name) =>
+    name === 'pr.get' && !github.lost
+      ? Promise.resolve({
+          pr: { repo: 'acme/app', number: 8, title: github.page, headOid: 'x' },
+          fingerprint: github.page
+        })
+      : name === 'pr.probe'
+        ? Promise.resolve({
+            status: 'found',
+            repo: 'acme/app',
+            number: 8,
+            fingerprint: probed(),
+            nextCheckMs: 5_000,
+            checkedAt: 0
+          })
+        : offline()
+  setWorkspace(main(branch))
+  const realNow = Date.now
+  let clock = realNow()
+  Date.now = () => clock
+  const poll = async (ms: number) => {
+    sent.length = 0
+    for (const end = clock + ms; clock < end; clock += 5_000) await check(false)
+    return sent.filter((call) => call.name === 'pr.get').length
+  }
+  const done = () => {
+    Date.now = realNow
+    answer = offline
+  }
+  const forget = () => (cached = null)
+  return { github, forget, poll, done }
+}
+
+test('a change whose page is lost or late is asked for again by itself, less and less often', async () => {
+  for (const lost of [true, false]) {
+    const { github, forget, poll, done } = latePage(`term_late_${lost}`)
+    await poll(5_000)
+    assert.equal(await poll(60_000), 0)
+    github.probe = 'on'
+    forget()
+    github.lost = lost
+    const asked = await poll(10 * 60_000)
+    assert.ok(asked > 1 && asked <= 9, `${asked} pages in 10 minutes`)
+    assert.equal(getState().pr?.title, 'off')
+    github.page = 'on'
+    github.lost = false
+    await poll(2 * 60_000 + 5_000)
+    assert.equal(getState().pr?.title, 'on')
+    assert.equal(await poll(10 * 60_000), 0)
+    done()
+  }
+})
+
+test('a page newer than the last probe is settled by one more probe, never fetched again', async () => {
+  const { github, poll, done } = latePage('term_newer')
+  github.page = 'on'
+  await poll(5_000)
+  github.probe = 'on'
+  assert.equal(await poll(60 * 60_000), 0)
+  assert.equal(sent.filter((call) => (call.input as { maxAgeMs?: number }).maxAgeMs === 0).length, 1)
+  done()
+})
+
+test('a page still awaited asks GitHub nothing more while the list is open', async () => {
+  const { github, poll, done } = latePage('term_list')
+  github.page = 'on'
+  await poll(5_000)
+  setState({ view: { kind: 'list' } })
+  await poll(60 * 60_000)
+  assert.equal(sent.filter((call) => (call.input as { maxAgeMs?: number }).maxAgeMs === 0).length, 0)
+  done()
+})
+
+test('a change whose page was lost is asked for on the way back to its worktree', async () => {
+  const { github, forget, poll, done } = latePage('term_back')
+  await poll(5_000)
+  github.probe = 'on'
+  forget()
+  github.lost = true
+  await poll(5_000)
+  setWorkspace(main('term_elsewhere'))
+  setWorkspace(main('term_back'))
+  assert.equal(getState().pr?.title, 'off')
+  github.page = 'on'
+  github.lost = false
+  await poll(5_000)
+  assert.equal(getState().pr?.title, 'on')
+  done()
+})
+
 const openPr = (number: number, state = 'OPEN') =>
   ({ repo: 'acme/app', number, headRefName: 'feat', state }) as PullRequest
 const work = { commits: 2, changes: 0, agentWorking: false, elsewhere: null }

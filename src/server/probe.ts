@@ -2,7 +2,7 @@ import type { Probe, PullRequest } from '../protocol.ts'
 import { git } from './exec.ts'
 import { gh, GhError } from './gh.ts'
 import { pageOf } from './pull-request.ts'
-import { branchQuery, STACK_FIELDS } from './query.ts'
+import { AUTO_MERGE_FIELDS, branchQuery, STACK_FIELDS } from './query.ts'
 import { withStack } from './stack.ts'
 
 /**
@@ -14,6 +14,7 @@ query ($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       updatedAt state isDraft headRefOid mergeable mergeStateStatus reviewDecision
+      ${AUTO_MERGE_FIELDS}
       commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) { totalCount } } } } }
       ${STACK_FIELDS}
     }
@@ -120,7 +121,8 @@ export function lightFrom(raw: Raw): Light {
     headRefOid: raw.headRefOid,
     mergeable: raw.mergeable,
     mergeStateStatus: raw.mergeStateStatus,
-    reviewDecision: raw.reviewDecision
+    reviewDecision: raw.reviewDecision,
+    autoMergeRequest: raw.autoMergeRequest
   }
   // a header page also has `commits { totalCount }`, which carries no rollup: its alias comes first
   const rollupOf = (commits: Raw) => commits?.nodes?.[0]?.commit.statusCheckRollup?.state ?? null

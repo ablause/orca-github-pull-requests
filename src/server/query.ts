@@ -16,6 +16,9 @@ const REPOSITORY_FIELDS = `nameWithOwner
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed
     viewerDefaultMergeMethod`
 
+/** Read alike by the header and the light probe: GitHub leaves `updatedAt` as it was when auto-merge changes. */
+export const AUTO_MERGE_FIELDS = 'autoMergeRequest { mergeMethod enabledBy { login } }'
+
 /**
  * The stack of a PR, read alike by the header and the light probe so both fingerprint it the same.
  * The rollup selects `contexts` as they do, without which its state can differ.
@@ -39,7 +42,7 @@ const HEADER_FIELDS = `id number title url state isDraft createdAt updatedAt hea
       commits { totalCount }
       mergeable mergeStateStatus reviewDecision
       viewerCanUpdate viewerCanMergeAsAdmin
-      autoMergeRequest { mergeMethod enabledBy { login } }
+      ${AUTO_MERGE_FIELDS}
       ${STACK_FIELDS}
       mergedAt mergedBy { login }
       labels(first: 20) { nodes { name color } }
