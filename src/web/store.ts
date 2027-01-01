@@ -19,7 +19,7 @@ import type {
   Unpushed,
   WorkspaceRef
 } from '../protocol'
-import { mergeableNow, mergedTogether, numbersOf, planOf } from '../stack'
+import { concernOf, mergeableNow, mergedTogether, numbersOf, planOf, unsure } from '../stack'
 import { errorText, type Tone } from '../ui/format'
 import { useEffect, useReducer } from '../vendor/preact.mjs'
 
@@ -212,7 +212,13 @@ async function refreshingWhile<T>(work: () => Promise<T>): Promise<T> {
 
 /** What a second press merges in a stack: a page that changes it takes the first press back. */
 const confirmable = (pr: PullRequest | null) =>
-  pr?.stack ? JSON.stringify([planOf(pr.stack, pr.number), mergeableNow(pr)]) : null
+  pr?.stack
+    ? JSON.stringify([
+        planOf(pr.stack, pr.number),
+        mergeableNow(pr),
+        mergedTogether(pr.stack, pr.number).map(concernOf)
+      ])
+    : null
 
 /** Draws a page. The workspace can move to another PR's branch: nothing asked about the last one then goes on. */
 function drawPage(page: PullRequest): void {
@@ -398,6 +404,8 @@ async function loadIssue(view: Extract<View, { kind: 'issue' }>): Promise<number
 async function probeShown(force: boolean, maxAgeMs: number | null = null): Promise<number> {
   const view = state.view
   if (view.kind === 'issue') return loadIssue(view)
+  // GitHub having nothing new does not fill in what the last page could not tell
+  const again = force || (state.pr !== null && unsure(state.pr))
   try {
     if (view.kind === 'pr') {
       // a PR not on screen yet is fetched beside its probe rather than after it
@@ -408,7 +416,7 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
         // a cached page can predate what the probe just read: then it is fetched again
         loadedFingerprint = await early
         await refreshDisplayed(answer, false)
-      } else await refreshDisplayed(answer, force)
+      } else await refreshDisplayed(answer, again)
       setState({ probeError: null, checkedAt: answer.checkedAt })
       return answer.nextCheckMs
     }
@@ -430,7 +438,7 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
         drawPage(answer.page)
         loadedFingerprint = answer.fingerprint
       }
-      await refreshDisplayed(answer, force)
+      await refreshDisplayed(answer, answer.page ? force : again)
     }
     if (state.workspace === workspace) rememberVisit()
     return answer.nextCheckMs
@@ -599,6 +607,11 @@ export async function mergeStacked(pr: PullRequest, method: MergeMethod, admin: 
     else if (outcome.status === 'enqueued') say('success', `${names} added to the merge queue`)
     else if (outcome.status === 'pending')
       say('warning', `GitHub is still merging ${names}: refresh to see how it ends.`)
+    else if (outcome.status === 'unknown')
+      say(
+        'warning',
+        `GitHub may have merged ${names}: its answer was lost (${outcome.reason}). Refresh before trying again.`
+      )
     else say('danger', `GitHub did not merge ${names}: ${outcome.reason}`)
   } catch (error) {
     if (accepted) say('warning', `Could not read how the merge of ${names} ended: ${errorText(error)}`)

@@ -1,9 +1,9 @@
 import type { Probe, PullRequest } from '../protocol.ts'
 import { git } from './exec.ts'
-import { gh, GhError, graphql } from './gh.ts'
-import { mapPullRequest } from './pull-request.ts'
+import { gh, GhError } from './gh.ts'
+import { pageOf } from './pull-request.ts'
 import { branchQuery, STACK_FIELDS } from './query.ts'
-import { outdatedIn } from './stack.ts'
+import { withStack } from './stack.ts'
 
 /**
  * GitHub computes the rollup's state differently when `contexts` is selected (a cancelled run can
@@ -148,7 +148,7 @@ export function lightFrom(raw: Raw): Light {
 
 async function readLight(repo: string, number: number): Promise<Light> {
   const [owner, name] = repo.split('/') as [string, string]
-  const data = await graphql<{ repository: { pullRequest: Raw } }>(PROBE_QUERY, { owner, name, number })
+  const data = await withStack<{ repository: { pullRequest: Raw } }>(PROBE_QUERY, { owner, name, number })
   return lightFrom(data.repository.pullRequest)
 }
 
@@ -172,7 +172,7 @@ async function findByBranch(dir: string, branch: string): Promise<Found | null> 
 /** The PR whose head is `head` in the GitHub repository `slug`, asked of GitHub alone: no checkout is read. */
 export async function branchPullRequest(slug: string, head: string, branch = head): Promise<Found> {
   const [owner, name] = slug.split('/') as [string, string]
-  const data = await graphql<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
+  const data = await withStack<{ repository: Raw }>(branchQuery(!DEFAULT_BRANCHES.has(head)), { owner, name, head })
   const repository = data.repository
   const repo: string = repository.nameWithOwner
   const sameRepo = (node: Raw) => node.headRepository?.nameWithOwner?.toLowerCase() === repo.toLowerCase()
@@ -187,7 +187,7 @@ export async function branchPullRequest(slug: string, head: string, branch = hea
       located: { repo, number: open.number },
       repo,
       light: lightFrom(newest),
-      page: mapPullRequest({ ...repository, pullRequest: newest }, await outdatedIn(repo, newest.stack))
+      page: await pageOf({ ...repository, pullRequest: newest })
     }
   }
   const onDefaultBranch = repository.defaultBranchRef?.name === head

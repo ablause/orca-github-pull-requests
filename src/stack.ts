@@ -41,6 +41,16 @@ export function blockOf(entry: StackEntry): Block | null {
   return { tone: 'warning', label: BLOCKED }
 }
 
+/** What is wrong with a pull request that GitHub would merge all the same, for lack of a rule against it. */
+export function concernOf(entry: StackEntry): Block | null {
+  if (entry.state !== 'OPEN' || blockOf(entry)) return null
+  if (entry.checks === 'failure') return { tone: 'danger', label: 'Checks failing' }
+  if (entry.reviewDecision === 'CHANGES_REQUESTED') return { tone: 'danger', label: 'Changes requested' }
+  if (entry.checks === 'pending') return { tone: 'warning', label: 'Checks running' }
+  if (entry.reviewDecision === 'REVIEW_REQUIRED') return { tone: 'warning', label: 'Review required' }
+  return null
+}
+
 /** The lowest pull request that keeps this one from merging: the one to unblock first. */
 export function blockerBelow(stack: Stack, number: number): { entry: StackEntry; block: Block } | null {
   for (const entry of mergedTogether(stack, number)) {
@@ -50,21 +60,39 @@ export function blockerBelow(stack: Stack, number: number): { entry: StackEntry;
   return null
 }
 
+/** The worst problem this merge would bring along from below without GitHub stopping it, the lowest one first. */
+export function concernBelow(stack: Stack, number: number): { entry: StackEntry; concern: Block } | null {
+  const concerns = mergedTogether(stack, number).flatMap((entry) => {
+    const concern = entry.number === number ? null : concernOf(entry)
+    return concern ? [{ entry, concern }] : []
+  })
+  return concerns.find(({ concern }) => concern.tone === 'danger') ?? concerns[0] ?? null
+}
+
 /** How a pull request of the stack stands: never ready while one below it is not. */
 export function standingOf(stack: Stack, entry: StackEntry): Block {
   if (entry.state === 'MERGED') return { tone: 'done', label: 'Merged' }
-  const own = blockOf(entry)
+  const own = blockOf(entry) ?? concernOf(entry)
   if (own) return own
-  const below = blockerBelow(stack, entry.number)
-  return below ? { tone: 'neutral', label: `Waits for #${below.entry.number}` } : { tone: 'success', label: 'Ready' }
+  const blocker = blockerBelow(stack, entry.number)
+  if (blocker) return { tone: 'neutral', label: `Waits for #${blocker.entry.number}` }
+  const below = concernBelow(stack, entry.number)
+  return below ? { tone: 'neutral', label: `See #${below.entry.number}` } : { tone: 'success', label: 'Ready' }
 }
 
 export const ownEntry = (pr: PullRequest): StackEntry | null =>
   pr.stack?.entries.find((entry) => entry.number === pr.number) ?? null
 
+/** Part of what the page says about the stack could not be read: it is worth asking again. */
+export const unsure = (pr: PullRequest): boolean =>
+  Boolean(pr.stackUnread) || (pr.stack?.entries.some((entry) => entry.needsRebase === null) ?? false)
+
+/** It merges others along, and which ones is not known: nothing can be confirmed. */
+const hidesOthers = (pr: PullRequest) => pr.stackUnread === 'stacked'
+
 /** GitHub would take the merge now, with every pull request it brings along. */
 export function mergeableNow(pr: PullRequest): boolean {
-  if (!MERGEABLE.has(pr.mergeStateStatus)) return false
+  if (hidesOthers(pr) || !MERGEABLE.has(pr.mergeStateStatus)) return false
   if (!pr.stack) return true
   const own = ownEntry(pr)
   return own?.needsRebase === false && blockerBelow(pr.stack, pr.number) === null
@@ -79,7 +107,7 @@ const needsWork = (entry: StackEntry) =>
   entry.mergeStateStatus === 'UNKNOWN'
 
 export function canEnableAutoMerge(pr: PullRequest): boolean {
-  if (!pr.autoMergeAllowed || pr.isDraft || mergeableNow(pr)) return false
+  if (!pr.autoMergeAllowed || hidesOthers(pr) || pr.isDraft || mergeableNow(pr)) return false
   if (!pr.stack) return true
   const together = mergedTogether(pr.stack, pr.number)
   return pr.stack.viewerCanEnableAutoMerge && together.length > 0 && !together.some(needsWork)
@@ -87,7 +115,7 @@ export function canEnableAutoMerge(pr: PullRequest): boolean {
 
 /** In a stack, GitHub bypasses the rules only for the lowest pull request not merged yet. */
 export function canBypass(pr: PullRequest): boolean {
-  if (!pr.viewerCanMergeAsAdmin || pr.isDraft || mergeableNow(pr)) return false
+  if (!pr.viewerCanMergeAsAdmin || hidesOthers(pr) || pr.isDraft || mergeableNow(pr)) return false
   if (!pr.stack) return true
   return mergedTogether(pr.stack, pr.number).length === 1 && ['BLOCKED', 'BEHIND'].includes(pr.mergeStateStatus)
 }

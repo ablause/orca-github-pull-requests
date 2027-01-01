@@ -1,7 +1,7 @@
 import { assert, test } from 'orca/testing'
 import type { StackPlan } from '../protocol.ts'
 import { GhError } from './gh.ts'
-import { outdatedIn, planChange, stackMerger } from './stack.ts'
+import { outdatedIn, planChange, stackMerger, stackOf } from './stack.ts'
 
 const plan: StackPlan = {
   baseRefName: 'main',
@@ -71,7 +71,17 @@ test("a refusal gives GitHub's reason, and a merge already on its way is followe
   assert.deepEqual(await github([running]).merger.start('acme/app', 2, merge), { status: 'pending', uuid: 'u0' })
   const other = await github([running]).merger.start('acme/app', 2, { ...merge, method: 'MERGE' })
   assert.equal(other.status, 'failed')
-  await assert.rejects(github([new GhError('timed out')]).merger.start('acme/app', 2, merge), /timed out/)
+})
+
+test('an answer that is no refusal leaves the outcome unknown', async () => {
+  const broken = new GhError('gh: Server Error (HTTP 502)', JSON.stringify({ message: 'Server Error' }))
+  for (const lost of [broken, new GhError('gh timed out after 60000 ms'), '{}']) {
+    const outcome = await github([lost]).merger.start('acme/app', 2, merge)
+    assert.equal(outcome.status, 'unknown')
+  }
+  // once accepted, one failed read does not end the wait
+  const { merger } = github([broken, answer('merged', { sha: 'm' })])
+  assert.deepEqual(await merger.follow('acme/app', 2, 'u1'), { status: 'merged' })
 })
 
 test('an accepted merge is followed to its end, which can be a failure', async () => {
@@ -120,4 +130,19 @@ test('auto-merge covers the stack, tied to the commit confirmed, and goes the sa
   await merger.disableAutoMerge('PR_2')
   assert.deepEqual(sent[1]!.variables, { id: 'PR_2', method: 'SQUASH', head: 'b' })
   for (const { query } of sent.slice(1)) assert.match(query, /includeStack: true/)
+})
+
+test('the checks of a stack are counted as on the page of each one: a cancelled run fails nothing', () => {
+  const read = (state: string, ...runs: string[]) => {
+    const contexts = {
+      checkRunCountsByState: runs.map((state) => ({ state, count: 1 })),
+      statusContextCountsByState: []
+    }
+    const commits = { nodes: [{ commit: { statusCheckRollup: { state, contexts } } }] }
+    const nodes = [{ pullRequest: { ...node(1, 'a').pullRequest, commits } }]
+    return stackOf({ stack: { size: 1, baseRefName: 'main', entries: { nodes } } }, new Set())!.entries[0]!.checks
+  }
+  assert.equal(read('FAILURE', 'CANCELLED', 'SUCCESS'), 'success')
+  assert.equal(read('FAILURE', 'TIMED_OUT', 'IN_PROGRESS'), 'failure')
+  assert.equal(read('PENDING', 'SUCCESS', 'QUEUED'), 'pending')
 })

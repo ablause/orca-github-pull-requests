@@ -1,6 +1,7 @@
-import type { MergeMethod, MergeOutcome, Stack, StackEntry, StackPlan } from '../protocol.ts'
+import type { MergeMethod, MergeOutcome, PullRequest, Stack, StackEntry, StackPlan } from '../protocol.ts'
 import { mergedTogether, numbersOf } from '../stack.ts'
 import { gh, GhError, graphql } from './gh.ts'
+import { STACK_FIELDS } from './query.ts'
 
 // GraphQL payloads are mapped field by field below
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -12,6 +13,49 @@ const ROLLUP: Record<string, StackEntry['checks']> = {
   ERROR: 'failure',
   PENDING: 'pending',
   EXPECTED: 'pending'
+}
+
+const FAILING = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'])
+const RUNNING = new Set(['IN_PROGRESS', 'QUEUED', 'PENDING', 'WAITING', 'REQUESTED', 'EXPECTED'])
+
+/** As the pull request's own page counts them: a cancelled run fails GitHub's rollup, not the page. */
+function checksOf(rollup: Raw): StackEntry['checks'] {
+  const { checkRunCountsByState: runs, statusContextCountsByState: statuses } = rollup?.contexts ?? {}
+  if (!runs && !statuses) return ROLLUP[rollup?.state] ?? 'none'
+  const counted = [...(runs ?? []), ...(statuses ?? [])].filter(({ count }: Raw) => count > 0)
+  if (counted.some(({ state }) => FAILING.has(state))) return 'failure'
+  if (counted.some(({ state }) => RUNNING.has(state))) return 'pending'
+  return counted.length ? 'success' : 'none'
+}
+
+/**
+ * Asks with the stack's fields, then without them: when GitHub cannot answer for stacks, the rest
+ * of the page still loads, its `stack` left undefined.
+ */
+export async function withStack<T>(query: string, variables: Record<string, string | number>, ask = graphql) {
+  try {
+    return await ask<T>(query, variables)
+  } catch (error) {
+    const plain = query.replace(STACK_FIELDS, '')
+    if (plain === query || /rate limit/i.test(String(error))) throw error
+    return ask<T>(plain, variables).catch(() => {
+      throw error
+    })
+  }
+}
+
+/** Whether a pull request whose stack could not be read is in one, asked of GitHub's other API. */
+export async function stackMembership(
+  repo: string,
+  number: number,
+  call: (args: string[]) => Promise<string> = gh
+): Promise<PullRequest['stackUnread']> {
+  try {
+    const answer = await call(['api', `repos/${repo}/pulls/${number}`, '--jq', '.stack != null'])
+    return answer.trim() === 'false' ? null : 'stacked'
+  } catch {
+    return 'unknown'
+  }
 }
 
 const pullsOf = (stack: Raw): Raw[] => (stack.entries.nodes as Raw[]).map((entry) => entry.pullRequest)
@@ -33,7 +77,7 @@ export function stackOf(pr: Raw, outdated: ReadonlySet<number> | null): Stack | 
       mergeable: raw.mergeable,
       mergeStateStatus: raw.mergeStateStatus,
       reviewDecision: raw.reviewDecision ?? null,
-      checks: ROLLUP[raw.commits.nodes[0]?.commit.statusCheckRollup?.state] ?? 'none',
+      checks: checksOf(raw.commits.nodes[0]?.commit.statusCheckRollup),
       needsRebase: outdated ? outdated.has(raw.number) : at > 0 && raw.state === 'OPEN' ? null : false
     })),
     autoMerge: auto
@@ -129,16 +173,20 @@ const parsed = (body: string): Answer | null => {
   }
 }
 
-function outcomeOf(answer: Answer, uuid: string | null): MergeOutcome {
+/** GitHub, or what stands before it, broke: nothing tells whether the request went through. */
+const isOutage = (error: unknown) => error instanceof GhError && /HTTP 5\d\d/.test(error.message)
+
+function outcomeOf(answer: Answer, uuid: string | null, refused = false): MergeOutcome {
   const reason = answer.details?.message ?? answer.message ?? 'GitHub gave no reason'
   if (answer.status === 'merged' || answer.status === 'enqueued') return { status: answer.status }
   if (answer.status === 'pending' && uuid) return { status: 'pending', uuid }
-  return { status: 'failed', reason }
+  return { status: refused || answer.status === 'failed' ? 'failed' : 'unknown', reason }
 }
 
 const POLL_MS = 1_500
 /** One request of the panel waits this long at most, then asks again. */
 const POLLS = 15
+const POLLING_MS = 30_000
 
 /**
  * Merges stacked pull requests: `gh pr merge` cannot, only GitHub's asynchronous API does. It
@@ -165,26 +213,26 @@ export function stackMerger(
       return outcomeOf(answer ?? {}, answer?.details?.uuid ?? null)
     } catch (error) {
       // a refusal comes as an HTTP error whose body holds the reason, or the merge already on its way
-      const answer = error instanceof GhError ? parsed(error.body) : null
-      if (!answer) {
-        throw new GhError(
-          `Could not tell whether GitHub took the merge, refresh before trying again: ${String((error as Error).message)}`
-        )
-      }
+      const answer = error instanceof GhError && !isOutage(error) ? parsed(error.body) : null
+      if (!answer) return { status: 'unknown', reason: String((error as Error).message) }
       const { uuid, merge_method, expected_head_sha, bypass_rules } = answer.details ?? {}
       const same = merge_method === method.toLowerCase() && expected_head_sha === head && bypass_rules === admin
       if (uuid && !same)
         return { status: 'failed', reason: 'another merge of it, with other options, is already running.' }
-      return outcomeOf(answer, answer.details?.uuid ?? null)
+      return outcomeOf(answer, uuid ?? null, true)
     }
   }
 
   async function follow(repo: string, number: number, uuid: string): Promise<MergeOutcome> {
-    for (let poll = 0; poll < POLLS; poll++) {
+    const until = Date.now() + POLLING_MS
+    for (let poll = 0; poll < POLLS && Date.now() < until; poll++) {
       await wait(POLL_MS)
-      const answer = parsed(await call(['api', `repos/${repo}/pulls/${number}/merge-async/${uuid}`]))
-      const outcome = answer && outcomeOf(answer, uuid)
-      if (outcome && outcome.status !== 'pending') return outcome
+      const body = await call(['api', `repos/${repo}/pulls/${number}/merge-async/${uuid}`]).catch((error: unknown) => {
+        if (isOutage(error)) return ''
+        throw error
+      })
+      const outcome = outcomeOf(parsed(body) ?? {}, uuid)
+      if (outcome.status !== 'pending' && outcome.status !== 'unknown') return outcome
     }
     return { status: 'pending', uuid }
   }

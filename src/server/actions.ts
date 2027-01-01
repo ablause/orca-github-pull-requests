@@ -6,10 +6,12 @@ const METHOD_FLAG: Record<MergeMethod, string> = { MERGE: '--merge', SQUASH: '--
 
 const stacks = stackMerger()
 
-/** The panel showed the pull request alone, and GitHub refuses it as part of a stack: it joined one since. */
+/** GitHub refuses it as part of a stack the panel did not show: it joined one since, or its stack was not read. */
 function sayStacked(error: unknown): never {
   if (error instanceof GhError && /part of a stack|stacked pull request/i.test(error.message)) {
-    throw new GhError('This pull request joined a stack since the panel loaded. Nothing was merged: refresh it first.')
+    throw new GhError(
+      'This pull request is part of a stack the panel did not show. Nothing was merged: refresh it first.'
+    )
   }
   throw error
 }

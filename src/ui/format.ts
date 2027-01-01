@@ -35,13 +35,25 @@ export function freshness(at: number, now = Date.now()): string {
 
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
 
+const placeOf = (work: Unpushed) => (work.elsewhere === null ? 'this workspace' : `the workspace ${work.elsewhere}`)
+
+const countsOf = (work: Unpushed) =>
+  [work.commits ? plural(work.commits, 'commit') : '', work.changes ? plural(work.changes, 'uncommitted change') : '']
+    .filter(Boolean)
+    .join(' and ')
+
+/** What merging a stack leaves out of one of its pull requests, in a sentence that names it. */
+export function leftOutDetail(work: Unpushed, number: number): string {
+  const counts = countsOf(work)
+  const from = `of #${number}, not pushed yet from ${placeOf(work)}.`
+  if (!counts) return `Merging may leave out commits ${from}`
+  return `Merging leaves out ${counts} ${from}${work.commits === null ? ' It may leave out commits too.' : ''}`
+}
+
 export function unpushedDetail(work: Unpushed): string {
-  const where = work.elsewhere === null ? 'this workspace' : `the workspace ${work.elsewhere}`
-  const parts = [
-    work.commits ? plural(work.commits, 'commit') : '',
-    work.changes ? plural(work.changes, 'uncommitted change') : ''
-  ].filter(Boolean)
-  const sure = parts.length ? `Only in ${where}: ${parts.join(' and ')}` : ''
+  const where = placeOf(work)
+  const counts = countsOf(work)
+  const sure = counts ? `Only in ${where}: ${counts}` : ''
   if (work.commits !== null) return sure
   return sure
     ? `${sure}. Some of its commits may not be in the pull request`

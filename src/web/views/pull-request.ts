@@ -17,21 +17,12 @@ import type {
   TimelineEntry,
   Unpushed
 } from '../../protocol'
-import {
-  BLOCKED,
-  blockerBelow,
-  canBypass,
-  canEnableAutoMerge,
-  CHECKING,
-  mergeableNow,
-  mergedTogether,
-  ownEntry,
-  standingOf
-} from '../../stack'
+import { canBypass, canEnableAutoMerge, mergeableNow, mergedTogether, ownEntry, standingOf } from '../../stack'
 import {
   ago,
   CHECK_LOOK,
   freshness,
+  leftOutDetail,
   METHOD_LABEL,
   plural,
   REACTION_LABEL,
@@ -40,6 +31,7 @@ import {
   type Tone,
   unpushedDetail
 } from '../../ui/format'
+import { confirmedAs, summaryOf } from '../../ui/summary'
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/preact.mjs'
 import { buildFileTree, folderPaths, type TreeNode } from '../../ui/file-tree'
 import { parsePatch } from '../../ui/patch'
@@ -103,52 +95,6 @@ const checksText = (failing: number, running: number, passed: number) =>
     .join(', ')
 
 const spinIf = (icon: IconName) => (icon === 'loaderCircle' ? ' spin' : '')
-
-/** The one line a reader needs first: what stands between this PR and its merge, worst first. */
-function summaryOf(
-  pr: PullRequest,
-  unpushed: Unpushed | null,
-  unpushedBelow: { number: number }[]
-): { tone: Tone; icon: IconName; label: string } {
-  const failing = pr.checks.filter((c) => c.status === 'failure').length
-  const running = pr.checks.filter((c) => c.status === 'pending' || c.status === 'queued').length
-  const unresolved = pr.threads.filter((t) => !t.isResolved).length
-  if (pr.state === 'MERGED')
-    return { tone: 'done', icon: 'gitMerge', label: `Merged${pr.mergedBy ? ` by ${pr.mergedBy}` : ''}` }
-  if (pr.state === 'CLOSED') return { tone: 'danger', icon: 'gitPullRequestClosed', label: 'Closed without merging' }
-  if (pr.isDraft) return { tone: 'neutral', icon: 'gitPullRequestDraft', label: 'Draft' }
-  if (pr.mergeable === 'CONFLICTING') return { tone: 'danger', icon: 'circleAlert', label: 'Merge conflicts' }
-  if (failing) return { tone: 'danger', icon: 'circleX', label: `${plural(failing, 'check')} failing` }
-  if (pr.reviewDecision === 'CHANGES_REQUESTED')
-    return { tone: 'danger', icon: 'circleAlert', label: 'Changes requested' }
-  // before what a push starts again: an update of the branch, the checks, a review
-  if (unpushed)
-    return {
-      tone: 'warning',
-      icon: 'circleAlert',
-      label: unpushed.commits === null && !unpushed.changes ? 'Maybe unpushed' : 'Unpushed work'
-    }
-  if (unpushedBelow[0])
-    return { tone: 'warning', icon: 'circleAlert', label: `Unpushed work in #${unpushedBelow[0].number}` }
-  const below = pr.stack && blockerBelow(pr.stack, pr.number)
-  if (below?.block.label === CHECKING)
-    return { tone: 'neutral', icon: 'loaderCircle', label: `Checking #${below.entry.number}` }
-  if (below) {
-    const reason = below.block.label === BLOCKED ? 'branch rules' : below.block.label.toLowerCase()
-    const label = `Blocked by #${below.entry.number}: ${reason}`
-    return { tone: 'warning', icon: 'circleAlert', label }
-  }
-  if (ownEntry(pr)?.needsRebase) return { tone: 'warning', icon: 'circleAlert', label: 'Needs a rebase' }
-  if (pr.mergeStateStatus === 'BEHIND') return { tone: 'warning', icon: 'circleAlert', label: 'Out of date with base' }
-  if (running) return { tone: 'warning', icon: 'loaderCircle', label: `${plural(running, 'check')} running` }
-  if (pr.reviewDecision === 'REVIEW_REQUIRED') return { tone: 'warning', icon: 'circleDot', label: 'Review required' }
-  if (unresolved)
-    return { tone: 'warning', icon: 'messageSquare', label: plural(unresolved, 'unresolved conversation') }
-  if (mergeableNow(pr)) return { tone: 'success', icon: 'circleCheck', label: 'Ready to merge' }
-  if (pr.mergeable === 'UNKNOWN' || ownEntry(pr)?.needsRebase === null)
-    return { tone: 'neutral', icon: 'loaderCircle', label: 'Checking mergeability' }
-  return { tone: 'warning', icon: 'circleAlert', label: 'Blocked by branch rules' }
-}
 
 /** The workspace's agents work on its branch, so a PR picked from the list gets no drawer. */
 function FixWithAgent({
@@ -331,7 +277,7 @@ function MergeButton({ pr }: { pr: PullRequest }) {
 function UnpushedLine({ pr, work }: { pr: PullRequest; work: Unpushed }) {
   const { busy } = useAppState()
   return html`<${StatusLine} icon="circleAlert" tone="warning">
-    <span>${unpushedDetail(work)}</span>
+    <span>${pr.stack ? leftOutDetail(work, pr.number) : unpushedDetail(work)}</span>
     ${work.agentWorking ? html`<span class="xs muted">An agent is still working in it.</span>` : null}
     ${
       // Orca has no way to open a fork's pull request from its number
@@ -353,7 +299,7 @@ function UnpushedLine({ pr, work }: { pr: PullRequest; work: Unpushed }) {
 function UnpushedBelowLine({ pr, number, work }: { pr: PullRequest; number: number; work: Unpushed }) {
   const { busy } = useAppState()
   return html`<${StatusLine} icon="circleAlert" tone="warning">
-    <span>#${number}: ${unpushedDetail(work)}</span>
+    <span>${leftOutDetail(work, number)}</span>
     ${work.agentWorking ? html`<span class="xs muted">An agent is still working in it.</span>` : null}
     <div class="row">
       <button class="btn outline sm" disabled=${busy !== null} onClick=${() => openInOrca(pr.repo, number)}>
@@ -385,15 +331,10 @@ function StackList({ pr, stack }: { pr: PullRequest; stack: Stack }) {
       .map((entry) => {
         const icon = prIcon(entry)
         const current = entry.number === pr.number
-        const standing = standingOf(stack, entry)
-        const side =
-          !confirm || entry.state === 'MERGED'
-            ? current
-              ? { tone: 'neutral', label: 'This one' }
-              : standing
-            : taken.has(entry.number)
-              ? { tone: 'success', label: 'Will merge' }
-              : { tone: 'neutral', label: 'Stays open' }
+        const sides =
+          confirm && entry.state !== 'MERGED'
+            ? confirmedAs(stack, entry, pr.number)
+            : [current ? { tone: 'neutral', label: 'This one' } : standingOf(stack, entry)]
         return html`<button
           key=${entry.number}
           class=${`list-row${current ? ' current' : ''}${taken.has(entry.number) ? ' taken' : ''}`}
@@ -403,10 +344,25 @@ function StackList({ pr, stack }: { pr: PullRequest; stack: Stack }) {
         >
           <${Icon} name=${icon.name} size=${14} class=${`tone-${icon.tone}`} />
           <span class="primary grow">#${entry.number} ${entry.title}</span>
-          <span class=${`side tone-${side.tone}`}>${side.label}</span>
+          <span class="sides">
+            ${sides.map((side) => html`<span class=${`side tone-${side.tone}`}>${side.label}</span>`)}
+          </span>
         </button>`
       })
       .reverse()}
+  </div>`
+}
+
+/** Where the stack would be, when GitHub did not describe it. */
+function StackUnread({ inStack }: { inStack: boolean }) {
+  return html`<div class="pr-stack">
+    <${StatusLine} icon="circleAlert" tone="warning">
+      ${
+        inStack
+          ? 'This pull request is part of a stack that could not be read. Merging it would merge others too, so Merge waits until the panel can show them.'
+          : 'Could not tell whether this pull request is part of a stack. If it is, GitHub refuses to merge it from here.'
+      }
+    <//>
   </div>`
 }
 
@@ -436,19 +392,21 @@ function StatusCard({ pr }: { pr: PullRequest }) {
       .join(', ')
   const canMerge = mergeableNow(pr)
   const autoMerge = pr.stack ? pr.stack.autoMerge : pr.autoMerge
-  const alone = !pr.stack || pr.stack.entries.filter((entry) => entry.state !== 'MERGED').length === 1
+  const inStack = pr.stack !== null || pr.stackUnread === 'stacked'
+  const alone = !inStack || pr.stack?.entries.filter((entry) => entry.state !== 'MERGED').length === 1
   const expandable = pr.state === 'OPEN'
 
   return html`<section class="status" aria-label="Merge status">
     <div class="status-head">
       <button class="summary" aria-expanded=${open} disabled=${!expandable} onClick=${() => setOpen(!open)}>
         <${Icon} name=${summary.icon} size=${16} class=${`tone-${summary.tone}${spinIf(summary.icon)}`} />
-        <span class="truncate">${summary.label}</span>
+        <span class=${pr.stack || pr.stackUnread ? 'whole' : 'truncate'}>${summary.label}</span>
         ${expandable ? html`<${Icon} name="chevronRight" size=${14} class=${`muted chev${open ? ' open' : ''}`} />` : null}
       </button>
       <${MergeButton} pr=${pr} />
     </div>
     ${pr.stack ? html`<${StackList} pr=${pr} stack=${pr.stack} />` : null}
+    ${pr.stackUnread && expandable ? html`<${StackUnread} inStack=${inStack} />` : null}
     ${
       open && expandable
         ? html`<div class="status-body">
@@ -556,7 +514,7 @@ function StatusCard({ pr }: { pr: PullRequest }) {
                       ? html`<button
                           class="btn outline sm"
                           disabled=${!idle}
-                          onClick=${() => act('Disabling auto-merge', { kind: 'disableAutoMerge', stackedId: pr.stack ? pr.id : null })}
+                          onClick=${() => act('Disabling auto-merge', { kind: 'disableAutoMerge', stackedId: inStack ? pr.id : null })}
                         >
                           Disable auto-merge
                         </button>`

@@ -121,6 +121,8 @@ export type MergeOutcome =
   | { status: 'enqueued' }
   | { status: 'pending'; uuid: string }
   | { status: 'failed'; reason: string }
+  /** No answer, or one that does not tell: GitHub may have taken the merge. */
+  | { status: 'unknown'; reason: string }
 
 export type PullRequest = {
   id: string
@@ -158,8 +160,10 @@ export type PullRequest = {
   mergeMethods: MergeMethod[]
   defaultMergeMethod: MergeMethod
   autoMergeAllowed: boolean
-  /** The stack it is part of; null when it stands alone. */
+  /** The stack it is part of; null when it stands alone, or when `stackUnread` says why it is missing. */
   stack: Stack | null
+  /** GitHub did not describe the stack: the pull request is known to be in one, or not even that is known. */
+  stackUnread: 'stacked' | 'unknown' | null
   /** The issues this PR closes when it merges. */
   closingIssues: LinkedItem[]
   timeline: TimelineEntry[]

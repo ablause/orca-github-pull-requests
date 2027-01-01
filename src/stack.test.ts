@@ -54,10 +54,18 @@ test('GitHub calls each one clean, yet nothing above one that cannot merge is re
   }
 })
 
-test('a check that fails without being required blocks nothing, and one blocked above does not count', () => {
-  const unstable = stackEntry(1, { mergeStateStatus: 'UNSTABLE', checks: 'failure' })
-  const pr = stackedPr(2, [unstable, stackEntry(2), stackEntry(3, BLOCKED)])
-  assert.equal(mergeableNow(pr), true)
+test('a problem GitHub does not require solved shows on its row, and the merge stays possible', () => {
+  const problems: [Parameters<typeof stackEntry>[1], string][] = [
+    [{ mergeStateStatus: 'UNSTABLE', checks: 'failure' }, 'Checks failing'],
+    [{ mergeStateStatus: 'UNSTABLE', checks: 'pending' }, 'Checks running'],
+    [{ reviewDecision: 'CHANGES_REQUESTED' }, 'Changes requested']
+  ]
+  for (const [state, label] of problems) {
+    const pr = stackedPr(2, [stackEntry(1, state), stackEntry(2), stackEntry(3, BLOCKED)])
+    assert.equal(mergeableNow(pr), true)
+    assert.equal(standingOf(pr.stack!, pr.stack!.entries[0]!).label, label)
+    assert.notEqual(standingOf(pr.stack!, pr.stack!.entries[1]!).label, 'Ready')
+  }
 })
 
 test('one that lacks commits of the one below is not ready itself', () => {
@@ -88,4 +96,13 @@ test('auto-merge is offered on a stack that only waits, not on one GitHub refuse
   }
   const late = stackEntry(2, { needsRebase: true })
   assert.equal(canEnableAutoMerge(stackedPr(2, [stackEntry(1, BLOCKED), late])), false)
+})
+
+test('nothing merges from a pull request whose stack is known and not read', () => {
+  const pr = stackedPr(1, [stackEntry(1, BLOCKED)], { stack: null })
+  const hidden = { ...pr, stackUnread: 'stacked' as const }
+  assert.equal(mergeableNow({ ...pr, mergeStateStatus: 'CLEAN' }), true)
+  assert.equal(mergeableNow({ ...hidden, mergeStateStatus: 'CLEAN' }), false)
+  assert.deepEqual([canBypass(pr), canBypass(hidden)], [true, false])
+  assert.deepEqual([canEnableAutoMerge(pr), canEnableAutoMerge(hidden)], [true, false])
 })

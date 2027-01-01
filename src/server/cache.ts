@@ -1,10 +1,13 @@
 import type { PullRequest } from '../protocol.ts'
+import { unsure } from '../stack.ts'
 import { lightFrom } from './probe.ts'
 import { fetchPullRequest } from './pull-request.ts'
 
 const SIZE = 30
 /** Without a fingerprint to compare, a page this recent is served as is. */
 const UNCHECKED_MS = 30_000
+/** A page whose stack was not read in full is asked again after this, even when GitHub has nothing new. */
+const UNSURE_MS = 10_000
 
 /**
  * Full PR pages, reused while the light probe's fingerprint says GitHub has nothing new: switching
@@ -12,15 +15,17 @@ const UNCHECKED_MS = 30_000
  */
 type Page = { pr: PullRequest; fingerprint: string | null }
 
-export function pullRequestCache(fingerprintOf: (repo: string, number: number) => string | null) {
+export function pullRequestCache(
+  fingerprintOf: (repo: string, number: number) => string | null,
+  fetch = fetchPullRequest,
+  now = Date.now
+) {
   const pages = new Map<string, { fingerprint: string | null; at: number; data: PullRequest }>()
   const inflight = new Map<string, Promise<Page>>()
 
   function remember(key: string, fingerprint: string | null, data: PullRequest): void {
-    // a stack not compared in full is asked again, not kept for as long as GitHub has nothing new
-    const unsure = data.stack?.entries.some((entry) => entry.needsRebase === null)
     pages.delete(key)
-    pages.set(key, { fingerprint: unsure ? null : fingerprint, at: Date.now(), data })
+    pages.set(key, { fingerprint, at: now(), data })
     if (pages.size > SIZE) pages.delete(pages.keys().next().value!)
   }
 
@@ -40,13 +45,15 @@ export function pullRequestCache(fingerprintOf: (repo: string, number: number) =
     const key = `${repo}#${number}`
     const fingerprint = fingerprintOf(repo, number)
     const hit = pages.get(key)
-    if (hit && (fingerprint ? hit.fingerprint === fingerprint : Date.now() - hit.at < UNCHECKED_MS)) {
+    const age = hit ? now() - hit.at : 0
+    const current = hit && (fingerprint ? hit.fingerprint === fingerprint : age < UNCHECKED_MS)
+    if (current && (age < UNSURE_MS || !unsure(hit.data))) {
       return Promise.resolve({ pr: hit.data, fingerprint: hit.fingerprint })
     }
     let pending = inflight.get(key)
     if (!pending) {
       // the page fingerprints its own state: a probe running beside it then finds it current
-      pending = fetchPullRequest(repo, number)
+      pending = fetch(repo, number)
         .then(({ page, raw }) => {
           const fingerprint = lightFrom(raw).fingerprint
           remember(key, fingerprint, page)

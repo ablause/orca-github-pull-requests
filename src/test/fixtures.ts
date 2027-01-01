@@ -55,6 +55,10 @@ export function stackedPr(number: number, entries: StackEntry[], overrides: Part
     viewerCanMergeAsAdmin: true,
     autoMergeAllowed: true,
     autoMerge: null,
+    reviewDecision: own.reviewDecision,
+    checks: [],
+    threads: [],
+    stackUnread: null,
     stack: { size: entries.length, baseRefName: 'main', entries, autoMerge: null, viewerCanEnableAutoMerge: true },
     ...overrides
   } as PullRequest

@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { inboxItem } from '../test/fixtures'
-import { ago, describeRow, freshness, rowTone, unpushedDetail } from './format'
+import { ago, describeRow, freshness, leftOutDetail, rowTone, unpushedDetail } from './format'
 
 const now = Date.parse('2026-11-02T12:00:00Z')
 
@@ -37,4 +37,22 @@ test('unpushed work names its workspace when it is not the focused one', () => {
     unpushedDetail({ ...uncounted, changes: 2 }),
     'Only in this workspace: 2 uncommitted changes. Some of its commits may not be in the pull request'
   )
+})
+
+test('work left out of a stacked merge says so, and whose it is', () => {
+  const work = { commits: 1, changes: 0, agentWorking: false, elsewhere: 'billing' }
+  assert.equal(
+    leftOutDetail(work, 56),
+    'Merging leaves out 1 commit of #56, not pushed yet from the workspace billing.'
+  )
+  assert.equal(
+    leftOutDetail({ ...work, changes: 2, elsewhere: null }, 57),
+    'Merging leaves out 1 commit and 2 uncommitted changes of #57, not pushed yet from this workspace.'
+  )
+  const uncounted = { ...work, commits: null }
+  assert.equal(
+    leftOutDetail(uncounted, 56),
+    'Merging may leave out commits of #56, not pushed yet from the workspace billing.'
+  )
+  assert.match(leftOutDetail({ ...uncounted, changes: 2 }, 56), /^Merging leaves out 2 uncommitted changes of #56.*may/)
 })

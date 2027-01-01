@@ -22,7 +22,9 @@ const REPOSITORY_FIELDS = `nameWithOwner
  */
 export const STACK_FIELDS = `stack { size baseRefName entries(first: 50) { nodes { pullRequest {
         number title state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
-        commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) { totalCount } } } } }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 0) {
+          totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+        } } } } }
       } } } }
       stackAutoMerge: autoMergeRequest(includeStack: true) { mergeMethod enabledBy { login } pullRequest { number } }
       viewerCanEnableStackAutoMerge: viewerCanEnableAutoMerge(includeStack: true)`

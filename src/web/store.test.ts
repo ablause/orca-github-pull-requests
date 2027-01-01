@@ -429,3 +429,60 @@ test('work not pushed below in the stack is looked for and warned about, never t
   assert.deepEqual(getState().unpushedBelow, [{ number: 1, work }])
   answer = offline
 })
+
+test('a stacked merge whose outcome is unknown is neither merged nor refused', async () => {
+  setWorkspace(main('term_x'))
+  setState({ view: { kind: 'pr', repo: 'acme/app', number: 2 }, pr: stackedPr(2, pair()), busy: null, notice: null })
+  answer = (name) =>
+    name === 'stack.merge' ? Promise.resolve({ status: 'unknown', reason: 'Server Error (HTTP 502)' }) : offline()
+  await mergeStacked(getState().pr!, 'SQUASH', false)
+  assert.equal(getState().notice?.tone, 'warning')
+  assert.match(getState().notice?.text ?? '', /may have merged #1 and #2/)
+  answer = offline
+})
+
+test('a stack not read in full is asked for again at the next check, without a press on Refresh', async () => {
+  const pages = [stackedPr(2, [stackEntry(1), stackEntry(2, { needsRebase: null })]), stackedPr(2, pair())]
+  answer = (name) =>
+    name === 'pr.get'
+      ? Promise.resolve({ pr: pages.length > 1 ? pages.shift() : pages[0], fingerprint: 'f' })
+      : name === 'pr.probe'
+        ? Promise.resolve({
+            status: 'found',
+            repo: 'acme/app',
+            number: 2,
+            fingerprint: 'f',
+            nextCheckMs: 5_000,
+            checkedAt: 0
+          })
+        : offline()
+  setWorkspace(main('term_y'))
+  setState({ view: { kind: 'pr', repo: 'acme/app', number: 2 } })
+  await check(false)
+  assert.equal(getState().pr?.stack?.entries[1]?.needsRebase, null)
+  await check(false)
+  assert.equal(getState().pr?.stack?.entries[1]?.needsRebase, false)
+  sent.length = 0
+  await check(false)
+  assert.equal(sent.filter((call) => call.name === 'pr.get').length, 0)
+  answer = offline
+})
+
+test('a problem that appears below takes the first press back', async () => {
+  setWorkspace(main('term_z'))
+  let pr = stackedPr(2, pair())
+  answer = (name) =>
+    name === 'pr.get'
+      ? Promise.resolve({ pr, fingerprint: 'f' })
+      : name === 'pr.probe'
+        ? Promise.resolve({ status: 'found', ...pr, fingerprint: 'f', nextCheckMs: 5_000, checkedAt: 0 })
+        : name === 'pr.unpushed'
+          ? Promise.resolve(null)
+          : offline()
+  await check(true)
+  await askConfirm('merge')
+  pr = stackedPr(2, [stackEntry(1, { mergeStateStatus: 'UNSTABLE', checks: 'failure' }), stackEntry(2)])
+  await check(true)
+  assert.equal(getState().confirm, null)
+  answer = offline
+})
