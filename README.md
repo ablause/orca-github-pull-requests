@@ -1,6 +1,6 @@
 # Pull Requests for GitHub
 
-Review pull requests without leaving [Orca](https://orca.dev): approve or request changes, send all unresolved review threads to an agent of the workspace at once without resolving them, and read the pull request's description in the panel, with its images and conversation. Orca's own pull request view sends you to GitHub to submit a review; this panel in the right sidebar does it in place, beside what stands between the pull request and the merge, its checks, files and commits.
+Review pull requests without leaving [Orca](https://orca.dev): approve or request changes, send all unresolved review threads to an agent of the workspace at once without resolving them, and read the pull request's description in the panel, with its images and conversation. This panel sits in the right sidebar, beside your workspace, and shows what stands between the pull request and the merge, its checks, files and commits.
 
 ![Pull Requests for GitHub: merge blockers struck through down to Ready to merge, beside the panel showing a pull request ready to merge](assets/cover.png)
 
