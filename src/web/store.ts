@@ -149,7 +149,15 @@ export function openExternal(url: string): void {
   if (/^(https?:|mailto:)/i.test(url)) void orca.shell?.openExternal(url)
 }
 
+/** The state the page was last asked for, and the one the page on screen shows: a failed or late read leaves them apart. */
 let loadedFingerprint: string | null = null
+let drawnFingerprint: string | null = null
+/** When a page that does not show what the probe saw is asked for again, each time after twice as long. */
+const AGAIN_MS = 10_000
+const AGAIN_MAX_MS = 2 * 60_000
+let again = { at: 0, waitMs: AGAIN_MS }
+/** A change was seen whose page did not come yet: the changed files are fetched with it. */
+let filesDue = false
 let loadedKey: string | null = null
 
 const keyOf = (p: { repo: string; number: number }) => `${p.repo}#${p.number}`
@@ -193,6 +201,8 @@ function resetPullRequest(): void {
     lightbox: null
   })
   loadedFingerprint = null
+  drawnFingerprint = null
+  filesDue = false
   loadedKey = null
   dropUnpushedRead()
 }
@@ -240,8 +250,11 @@ function drawPage(page: PullRequest): void {
   dropUnpushedRead()
 }
 
-/** Shows the PR's page; answers the fingerprint of the state it shows, null when none is shown. */
-async function load(repo: string, number: number): Promise<string | null> {
+/**
+ * Shows the PR's page; answers the fingerprint of the state it shows, null when none is shown.
+ * `filesToo` fetches the changed files again when they are on screen, which a new commit always does.
+ */
+async function load(repo: string, number: number, filesToo = true): Promise<string | null> {
   try {
     const { pr: next, fingerprint } = await refreshingWhile(() =>
       request('pr.get', { repo, number }, { timeoutMs: 60_000 })
@@ -249,8 +262,10 @@ async function load(repo: string, number: number): Promise<string | null> {
     // the user moved to another PR while this one loaded
     if (displayedKey() !== keyOf(next)) return null
     const samePr = loadedKey === keyOf(next)
+    const pushed = state.pr?.headOid !== next.headOid
     drawPage(next)
-    if (samePr && state.files) void loadFiles(true)
+    drawnFingerprint = fingerprint
+    if ((filesToo || pushed) && samePr && state.files) void loadFiles(true)
     return fingerprint
   } catch (error) {
     setState({ loadError: errorText(error) })
@@ -258,11 +273,26 @@ async function load(repo: string, number: number): Promise<string | null> {
   }
 }
 
-async function refreshDisplayed(probe: Probe, force: boolean): Promise<void> {
+/** The page on screen is not the one last asked for, and it is time to ask again. */
+const isLate = () => drawnFingerprint !== loadedFingerprint && Date.now() >= again.at
+
+async function refreshDisplayed(probe: Probe, force: boolean, unread = false): Promise<void> {
   if (probe.status !== 'found') return
-  if (force || probe.fingerprint !== loadedFingerprint || keyOf(probe) !== loadedKey) {
+  const changed = force || probe.fingerprint !== loadedFingerprint || keyOf(probe) !== loadedKey
+  // a page newer than the probe's last answer is no change to fetch
+  if (!force && !unread && keyOf(probe) === loadedKey && probe.fingerprint === drawnFingerprint) {
     loadedFingerprint = probe.fingerprint
-    await load(probe.repo, probe.number)
+    if (state.loadError) setState({ loadError: null })
+    return
+  }
+  const late = !changed && !unread && isLate()
+  // GitHub having nothing new does not fill in what the last page could not tell
+  if (changed || unread || late) {
+    const waitMs = late ? Math.min(again.waitMs * 2, AGAIN_MAX_MS) : AGAIN_MS
+    again = { at: Date.now() + waitMs, waitMs }
+    loadedFingerprint = probe.fingerprint
+    filesDue ||= changed || late
+    if ((await load(probe.repo, probe.number, filesDue)) !== null) filesDue = false
   }
 }
 
@@ -404,8 +434,9 @@ async function loadIssue(view: Extract<View, { kind: 'issue' }>): Promise<number
 async function probeShown(force: boolean, maxAgeMs: number | null = null): Promise<number> {
   const view = state.view
   if (view.kind === 'issue') return loadIssue(view)
-  // GitHub having nothing new does not fill in what the last page could not tell
-  const again = force || (state.pr !== null && unsure(state.pr))
+  const unread = state.pr !== null && unsure(state.pr)
+  // the probe's answer may be the older of the two: it is asked again before the page
+  if (view.kind !== 'list' && !unread && isLate()) maxAgeMs = 0
   try {
     if (view.kind === 'pr') {
       // a PR not on screen yet is fetched beside its probe rather than after it
@@ -416,7 +447,7 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
         // a cached page can predate what the probe just read: then it is fetched again
         loadedFingerprint = await early
         await refreshDisplayed(answer, false)
-      } else await refreshDisplayed(answer, again)
+      } else await refreshDisplayed(answer, force, unread)
       setState({ probeError: null, checkedAt: answer.checkedAt })
       return answer.nextCheckMs
     }
@@ -437,8 +468,9 @@ async function probeShown(force: boolean, maxAgeMs: number | null = null): Promi
       if (answer.page) {
         drawPage(answer.page)
         loadedFingerprint = answer.fingerprint
+        drawnFingerprint = answer.fingerprint
       }
-      await refreshDisplayed(answer, answer.page ? force : again)
+      await refreshDisplayed(answer, force, unread && !answer.page)
     }
     if (state.workspace === workspace) rememberVisit()
     return answer.nextCheckMs
@@ -464,7 +496,13 @@ export function sameWorkspace(a: WorkspaceRef | null, b: WorkspaceRef | null): b
  * What the panel last showed for each worktree it visited: going back to one draws it at once,
  * and the next probe only confirms or refreshes it.
  */
-type Visit = { ref: WorkspaceRef; probe: Probe; pr: PullRequest | null; checkedAt: number | null }
+type Visit = {
+  ref: WorkspaceRef
+  probe: Probe
+  pr: PullRequest | null
+  fingerprint: string | null
+  checkedAt: number | null
+}
 const visits: Visit[] = []
 const VISITS = 24
 
@@ -474,7 +512,7 @@ function rememberVisit(): void {
   const shown = probe.status === 'found' && pr && !pr.partial && keyOf(pr) === keyOf(probe) ? pr : null
   const index = visits.findIndex((visit) => sameWorkspace(visit.ref, workspace))
   if (index >= 0) visits.splice(index, 1)
-  visits.unshift({ ref: workspace, probe, pr: shown, checkedAt })
+  visits.unshift({ ref: workspace, probe, pr: shown, fingerprint: drawnFingerprint, checkedAt })
   visits.length = Math.min(visits.length, VISITS)
 }
 
@@ -490,7 +528,8 @@ export function setWorkspace(next: WorkspaceRef | null): boolean {
     if (visit?.pr && visit.probe.status === 'found') {
       setState({ pr: visit.pr, checkedAt: visit.checkedAt })
       loadedKey = keyOf(visit.pr)
-      loadedFingerprint = visit.probe.fingerprint
+      loadedFingerprint = visit.fingerprint
+      drawnFingerprint = visit.fingerprint
       void readUnpushed()
     } else if (next) void drawCached(next)
   }
@@ -510,6 +549,7 @@ async function drawCached(workspace: WorkspaceRef): Promise<void> {
     setState({ pr: cached.pr })
     loadedKey = keyOf(cached.pr)
     loadedFingerprint = cached.fingerprint
+    drawnFingerprint = cached.fingerprint
     void readUnpushed()
   } catch {
     // a hint: without it the probe draws the page as before

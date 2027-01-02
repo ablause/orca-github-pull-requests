@@ -124,7 +124,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('pr.probe', ({ target, force, maxAgeMs }) =>
-    inForeground(() => probeTarget(target, force, maxAgeMs))
+    inForeground(async () => {
+      const askedAt = Date.now()
+      const answer = await probeTarget(target, force, maxAgeMs)
+      if (force && answer.status === 'found') pullRequest.retry(answer.repo, answer.number, askedAt)
+      return answer
+    })
   )
   async function probeTarget(target: ProbeTarget, force: boolean, maxAgeMs: number | null): Promise<Probe> {
     if (target.kind === 'pr') return probe.pullRequest(target.repo, target.number, force, maxAgeMs ?? undefined)

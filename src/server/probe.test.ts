@@ -113,3 +113,14 @@ test('mergeability is waited for only where GitHub computes it: never above a co
   assert.equal(read('c', ...stack).aboveConflict, true)
   assert.equal(read('a', ...stack).aboveConflict, false)
 })
+
+test('auto-merge turned on or off makes the page stale, alike for a header page and the probe', () => {
+  // GitHub leaves `updatedAt` as it was when auto-merge changes
+  const autoMergeRequest = { mergeMethod: 'SQUASH', enabledBy: { login: 'octocat' } }
+  const probe = (autoMergeRequest: object | null) =>
+    lightFrom({ ...state, commits: lastCommit, autoMergeRequest }).fingerprint
+  const header = lightFrom({ ...state, commits: { totalCount: 2 }, lastCommit, autoMergeRequest })
+  assert.equal(header.fingerprint, probe(autoMergeRequest))
+  assert.notEqual(probe(autoMergeRequest), probe(null))
+  assert.ok(PROBE_QUERY.includes('autoMergeRequest { mergeMethod enabledBy { login } }'))
+})
